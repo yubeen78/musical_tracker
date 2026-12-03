@@ -762,8 +762,27 @@ def go(kind, value):
     elif kind == 'year':
         s.page, s.stat_year = "통계", int(value)
     elif kind == 'record':
+        if s.get('page') != "기록":            # 고치고 나면 원래 보던 화면(같은 작품·달 등)으로 돌아가게 기억
+            s['return_to'] = {'page': s.get('page'), 'row': value, **{k: s[k] for k in RETURN_KEYS if k in s}}
         s.page, s.edit_row = "기록", value
         s.pop('rec_table', None)
+
+
+RETURN_KEYS = ('explore', 'pick_title', 'pick_actor', 'pick_theater', 'cal_y', 'cal_m', 'stat_year', 'stat_scope',
+               'ex_scope', 'recap_once', 'recap_y')
+
+
+def back_from_edit(row, msg=None):
+    """이 기록을 다른 화면에서 고치러 왔으면 그 화면으로 돌아감 (메뉴는 다음 실행 맨 앞에서 바꿈). 돌아가면 True"""
+    s = st.session_state
+    rt = s.get('return_to')
+    if not rt or rt.get('row') != row:
+        return False
+    s.pop('return_to', None)
+    s['_goto'] = rt
+    if msg:
+        s['toast'] = msg
+    return True
 
 
 def _chart_cb(key, label, kind):
@@ -3435,7 +3454,9 @@ def record_form(df, rec=None):
             if editing:
                 update_record(int(rec['행']), rec['제목'], rec['날짜'], title.strip(), cast, date, seat.strip(),
                               theater.strip(), **extra_fields)
-                st.session_state['rec_msg'] = f"'{title}' {when} 기록을 수정했어요."
+                msg = f"'{title}' {when} 기록을 수정했어요."
+                if not back_from_edit(int(rec['행']), msg):
+                    st.session_state['rec_msg'] = msg
             else:
                 row = save_record(title.strip(), cast, date, seat.strip(), theater.strip(), **extra_fields)
                 st.session_state['rec_msg'] = f"'{title}' {when} 기록을 저장했어요! (엑셀 {row}행)"
@@ -3460,7 +3481,9 @@ def record_form(df, rec=None):
                     st.session_state.pop('confirm_del', None)
                     st.session_state.pop('edit_row', None)
                     st.session_state.pop('rec_table', None)
-                    st.session_state['rec_msg'] = f"'{rec['제목']}' 기록을 삭제했어요."
+                    msg = f"'{rec['제목']}' 기록을 삭제했어요."
+                    if not back_from_edit(int(rec['행']), msg):
+                        st.session_state['rec_msg'] = msg
                     st.rerun()
                 except PermissionError:
                     st.error("엑셀이 열려 있어서 삭제하지 못했어요. 엑셀을 닫고 다시 눌러 주세요.")
@@ -3637,9 +3660,16 @@ def page_records(past, df):
         if rec is not None:
             h1, h2 = st.columns([4, 1])
             h1.subheader(f"기록 수정: {rec['날짜'] or '날짜 미정'} {rec['제목']}")
+            rt = s.get('return_to')
+            if rt and rt.get('row') == int(rec['행']):
+                if h2.button(f"{rt['page']}(으)로 돌아가기", icon=":material/arrow_back:", type="tertiary", key="to_back"):
+                    s.pop('edit_row', None)
+                    back_from_edit(int(rec['행']))
+                    st.rerun()
             if h2.button("＋ 새 기록 쓰기", key="to_new"):
                 s.pop('edit_row', None)
                 s.pop('rec_table', None)
+                s.pop('return_to', None)
                 st.rerun()
             record_form(df, rec)
         else:
@@ -4303,6 +4333,13 @@ def main():
     past = df[(df['날짜'] <= today) & ~df['미관람'].astype(bool)] if len(df) else df   # 통계는 실제로 본 공연만
     n_plan = int((df['날짜'] > today).sum()) if len(df) else 0
 
+    if goto := st.session_state.pop('_goto', None):        # 고치기 끝 → 원래 보던 화면으로 (메뉴가 그려지기 전에)
+        for k_, v_ in goto.items():
+            if k_ not in ('page', 'row'):
+                st.session_state[k_] = v_
+        st.session_state['page'] = goto['page']
+    if toast := st.session_state.pop('toast', None):
+        st.toast(toast, icon=":material/check_circle:")
     start = str(CFG['start_page']).split()[-1] if str(CFG['start_page']).strip() else ''   # 예전 '🏠 홈' 형식도 읽음
     st.session_state.setdefault('page', start if start in PAGES else PAGES[0])
     with st.sidebar:
