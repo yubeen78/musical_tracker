@@ -2435,14 +2435,17 @@ def page_calendar(past, df):
     n_plan = int((month_df['날짜'] > today).sum())
     total, n_priced, avg, n_free, saved = money(month_df)
     hide = hide_money()
-    mc = st.columns(3 if hide else 5)
+    rr = rated_rows(month_df[(month_df['날짜'] <= today) & ~month_df['미관람'].astype(bool)])
+    mc = st.columns(4 if hide else 6)
     mc[0].metric(f"{m}월 관람", f"{n_seen}회", f"예정 {n_plan}회" if n_plan else None, delta_color="off")
     if not hide:
         mc[1].metric(f"{m}월 지출", won(total) if n_priced else "-",
                      f"가격 기록 {n_priced}회" if n_priced else None, delta_color="off")
         mc[2].metric("회당 평균", won(avg) if avg else "-")
-    mc[-2].metric("나눔·초대", f"{n_free}회" if n_free else "-",
+    mc[-3].metric("나눔·초대", f"{n_free}회" if n_free else "-",
                   f"아낀 금액 {won(saved)}" if saved and not hide else None, delta_color="off")
+    mc[-2].metric(f"{m}월 평균 별점", f"★ {rr['별점'].mean():.1f}" if len(rr) else "-",
+                  f"{len(rr)}회 남김" if len(rr) else None, delta_color="off")
     mc[-1].metric(f"{y}년 누적 관람", f"{int((past['연도'] == y).sum())}회")
 
     by_day = defaultdict(list)
@@ -2452,9 +2455,19 @@ def page_calendar(past, df):
         month_all = pd.concat([month_df, plans]).sort_values(['날짜', '시간', '행']) if len(plans) else month_df
     else:
         month_all = month_df
+    # N회차: 같은 작품·같은 시즌에서 몇 번째 관람인지 (못 본 회차는 빼고, 예정은 넣어서 셈)
+    nth = {}
+    live = df[~df['미관람'].astype(bool)].sort_values(['날짜', '행'])
+    for _, g in live.groupby(['제목', '시즌시작'], sort=False):
+        if len(g) > 1:
+            nth.update({int(rw): i for i, rw in enumerate(g['행'], 1)})
     for r in month_all.itertuples():
         kind = 'und' if r.미정 else 'plan' if r.날짜 > today else 'miss' if r.미관람 else ''
-        by_day[r.날짜.day].append(((f"{r.시간} " if r.시간 else "") + r.제목, kind, int(r.행)))
+        head = (f"{r.시간} " if r.시간 else "") + r.제목
+        rate = stars(r.별점).replace(" ", "") if kind == '' and pd.notna(r.별점) else ""
+        n = nth.get(int(r.행)) if not r.미정 else None
+        sub = " · ".join(x for x in (f"{n}회차" if n else "", ", ".join(r.배우목록)) if x)
+        by_day[r.날짜.day].append((head, rate, sub, kind, int(r.행)))
     cells = []
     first = 6 if CFG.get('week_start') == '일' else 0       # 0 = 월요일 시작, 6 = 일요일 시작
     for week in calendar.Calendar(firstweekday=first).monthdayscalendar(y, m):
@@ -2466,8 +2479,12 @@ def page_calendar(past, df):
                 continue
             color = '#d04848' if wd == 6 else '#3b6fb6' if wd == 5 else '#333'
             is_today = (y, m, d) == (today.year, today.month, today.day)
-            pills = "".join(f"<div class='pill {kind}' data-row='{row}' title='{html.escape(t)}'>{html.escape(t)}</div>"
-                            for t, kind, row in by_day.get(d, []))
+            pills = "".join(
+                f"<div class='pill {kind}' data-row='{row}' title='{html.escape(' / '.join(x for x in (t, sub) if x))}'>"
+                f"<div class='pt'><span class='tt'>{html.escape(t)}</span>"
+                + (f"<span class='rs'>{rate}</span>" if rate else "") + "</div>"
+                + (f"<div class='pa'>{html.escape(sub)}</div>" if sub else "") + "</div>"
+                for t, rate, sub, kind, row in by_day.get(d, []))
             cls = "today" if is_today else ("has" if d in by_day else "")
             tds.append(f"<td class='{cls}'><div class='day' style='color:{color}'>{d}</div>{pills}</td>")
         cells.append("<tr>" + "".join(tds) + "</tr>")
@@ -2488,6 +2505,10 @@ def page_calendar(past, df):
 .mcal .pill.plan {{ background:white; color:{ACCENT}; border:1.5px dashed {ACCENT}; }}
 .mcal .pill.miss {{ background:#ddd; color:#888; text-decoration:line-through; }}
 .mcal .pill.und {{ background:white; color:#8A7F83; border:1.5px dotted #B8AEB2; }}
+.mcal .pill .pt {{ display:flex; gap:4px; align-items:baseline; }}
+.mcal .pill .tt {{ flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }}
+.mcal .pill .rs {{ flex-shrink:0; color:{RATE_GOLD}; font-weight:700; font-size:0.92em; }}
+.mcal .pill .pa {{ font-size:0.86em; opacity:.82; overflow:hidden; text-overflow:ellipsis; }}
 </style>
 <div style='text-align:right;font-size:0.8em;color:#888;margin-bottom:4px'>
   <span style='background:{ACCENT};color:white;border-radius:4px;padding:0 6px'>관람</span> &nbsp;
@@ -2977,7 +2998,7 @@ def avg_rating_by(rated, key_fn, min_n):
 
 
 def rating_section(sub, year, key):
-    """통계의 '별점' 칸: 평균·분포·별점 높은 작품/배우/극장"""
+    """통계의 '별점' 칸: 평균·분포·별점 높은 작품/배우"""
     rated = rated_rows(sub)
     with section("별점", "st_rating", default=False) as opened:
         if not opened:
@@ -3015,10 +3036,6 @@ def rating_section(sub, year, key):
             st.markdown("**별점 높은 배우** (3회 이상)")
             hbar(avg_rating_by(rated, lambda r: r.배우목록, 3), '배우', top=top_n, kind='actor', key=f"{key}_a",
                  value_title='평균', fmt='.1f', domain_max=5.6)
-            th = avg_rating_by(rated[rated['극장명'] != ''], lambda r: [r.극장명], 3)
-            if th:
-                st.markdown("**별점 높은 극장** (3회 이상)")
-                hbar(th, '극장', top=top_n, kind='theater', key=f"{key}_th", value_title='평균', fmt='.1f', domain_max=5.6)
 
 
 def plans_where(fn):
