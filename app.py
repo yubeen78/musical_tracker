@@ -2232,8 +2232,8 @@ def page_calendar(past, df):
     # (시각을 붙여서 같은 공연을 다시 눌러도 값이 바뀜)
     with st.container(key="calpicks"):
         st.text_input("cal", key="cal_pick_in", on_change=_cal_pick, label_visibility="collapsed")
-    st.markdown("<style>.st-key-calpicks { position:absolute; width:1px; height:1px; overflow:hidden; opacity:0; }</style>",
-                unsafe_allow_html=True)
+    st.markdown("<style>.st-key-calpicks { position:fixed !important; top:0; left:0; width:1px !important; height:1px;"
+                " overflow:hidden; opacity:0; pointer-events:none; }</style>", unsafe_allow_html=True)
     # 리스너는 부모 문서 쪽에 심음: iframe 안에서 단 리스너는 다른 화면에 갔다 오면 iframe 과 함께 죽어 버림
     run_js('''<script>
     const D = window.parent.document;
@@ -2245,11 +2245,13 @@ def page_calendar(past, df):
         const inp = document.querySelector('.st-key-cal_pick_in input');
         if (!p || !inp) return;
         const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-        inp.focus();
+        const se = document.scrollingElement, keep = se.scrollTop;
+        inp.focus({ preventScroll: true });     // 숨긴 칸으로 화면이 끌려가지 않게
         set.call(inp, p.dataset.row + ':' + Date.now());
         inp.dispatchEvent(new Event('input', { bubbles: true }));
         inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
         inp.blur();
+        se.scrollTop = keep;
       });`;
       D.head.appendChild(sc);
     }
