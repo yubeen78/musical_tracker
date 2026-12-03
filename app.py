@@ -2333,15 +2333,79 @@ def revisit_table(sub_all, past_scope, key):
     stretch(st.dataframe, view, hide_index=True, column_config=cfg, key=key, on_select=cb, selection_mode='single-cell')
 
 
+STAT_SCOPES = ["본 공연", "+ 예매한 공연", "+ 미정까지"]
+SCOPE = {'i': 0}                    # 지금 화면(통계·탐색)이 어디까지 세는지
+SCOPE_HELP = ("예매한 공연: 앞으로 볼 공연까지 다 봤다고 치고 세요. "
+              "미정까지: 아직 표 없는 공연까지 다 본다면의 숫자예요. 통계와 탐색이 같은 설정을 써요.")
+
+
+def scope_now(key):
+    """화면을 그리기 전에 범위 읽기 (통계와 탐색이 같은 값을 이어 씀)"""
+    s = st.session_state
+    if s.get(key) not in STAT_SCOPES:
+        s[key] = s.get('scope_keep', STAT_SCOPES[0])
+    SCOPE['i'] = STAT_SCOPES.index(s[key])
+    return SCOPE['i']
+
+
+def _scope_keep(key):
+    st.session_state['scope_keep'] = st.session_state.get(key) or STAT_SCOPES[0]
+
+
+def scope_control(key):
+    st.segmented_control("어디까지 셀까요", STAT_SCOPES, key=key, on_change=_scope_keep, args=(key,), help=SCOPE_HELP)
+
+
+def scoped(past, df, scope, keep_und):
+    """범위만큼 '본 공연'에 더함. _kind: seen / ahead(예매) / und(미정).
+    keep_und: 미정 표시를 남김(탐색: 표에 '미정'으로, 지출에는 안 넣음) / 지움(통계: 예상 가격도 지출에)"""
+    today = datetime.date.today()
+    past = past.assign(_kind='seen')
+    if scope >= 1:
+        ahead = df[(df['날짜'] > today) & ~df['미관람'].astype(bool)].assign(_kind='ahead')
+        past = pd.concat([past, ahead])
+    plans = PLANS['dated']
+    if scope == 2 and plans is not None and len(plans):
+        pc = plans.assign(_kind='und') if keep_und else plans.assign(미정=False, _kind='und')
+        past, df = pd.concat([past, pc]), pd.concat([df, pc])
+    if scope:
+        past = past.sort_values(['날짜', '행'], kind='stable')
+        df = df.sort_values(['날짜', '행'], kind='stable')
+    return past, df
+
+
+def scope_info(n_ahead, n_und, n_wish):
+    st.info(f"앞으로 볼 공연 {n_ahead}회" + (f", 미정 {n_und}회" if SCOPE['i'] == 2 else "")
+            + "를 다 봤다고 치고 센 숫자예요." + (f" 날짜 미정 {n_wish}건은 날짜를 몰라서 뺐어요."
+                                                if SCOPE['i'] == 2 and n_wish else ""), icon=":material/visibility:")
+
+
+def visits_metric(col, sub, note=None):
+    if SCOPE['i']:
+        k = int((sub['_kind'] == 'seen').sum()) if '_kind' in sub else len(sub)
+        col.metric("관람 횟수 (다 본다면)", f"{len(sub)}회", f"실제로 본 공연 {k}회" + (f", {note}" if note else ""),
+                   delta_color="off")
+    else:
+        col.metric("관람 횟수", f"{len(sub)}회", note or None, delta_color="off")
+
+
 def page_stats(past, df):
     st.title("통계")
     today = datetime.date.today()
+    s = st.session_state
+    # 범위: 본 공연만 / 앞으로 볼 예매분까지 / 아직 표 없는 미정까지 '다 본다면'
+    scope = scope_now('stat_scope')
+    wish = PLANS['wish']
+    past, df = scoped(past, df, scope, keep_und=False)    # 통계는 미정의 예상 가격도 지출에
     years = sorted(set(past['연도']) | set(df['연도']), reverse=True)
     options = ["전체"] + years
-    s = st.session_state
     if s.get('stat_year') not in options:
         s.stat_year = years[0] if today.year not in years else today.year
-    year = st.segmented_control("연도", options, key="stat_year", format_func=lambda v: v if v == "전체" else f"{v}년")
+    yc_, sc_ = st.columns([3, 2], vertical_alignment="bottom")
+    with yc_:
+        year = st.segmented_control("연도", options, key="stat_year", format_func=lambda v: v if v == "전체" else f"{v}년")
+    with sc_:
+        scope_control('stat_scope')
     if year is None:          # 선택된 버튼을 다시 눌러 해제한 경우
         year = "전체"
     if year == "전체":
@@ -2354,9 +2418,15 @@ def page_stats(past, df):
 
     hide = hide_money()
     n_free = money(sub_all)[3]
+    kinds = Counter(sub['_kind'])
+    if scope:
+        scope_info(kinds['ahead'], kinds['und'], len(wish) if wish is not None else 0)
     c = st.columns(5 if hide and n_free else 4)     # 지출을 가리면 나눔·초대를 같은 줄 끝에
-    c[0].metric("관람", f"{len(sub)}회", f"예정 {int((sub_all['날짜'] > today).sum())}회"
-                if (sub_all['날짜'] > today).any() else None, delta_color="off")
+    if scope:
+        c[0].metric("관람 (다 본다면)", f"{len(sub)}회", f"실제로 본 공연 {kinds['seen']}회", delta_color="off")
+    else:
+        c[0].metric("관람", f"{len(sub)}회", f"예정 {int((sub_all['날짜'] > today).sum())}회"
+                    if (sub_all['날짜'] > today).any() else None, delta_color="off")
     c[1].metric("작품", f"{sub['제목'].nunique()}편")
     c[2].metric("극장", f"{sub.loc[sub['극장명'] != '', '극장명'].nunique()}곳")
     c[3].metric("처음 본 배우" if year != "전체" else "만난 배우", f"{len(new_actors) if year != '전체' else len(actors)}명")
@@ -2605,13 +2675,52 @@ def season_panel(df, title):
             _season_write(sheet_reset_split, title)
 
 
+def plans_where(fn):
+    """미정 기록 중 조건에 맞는 것: (날짜 있는 것, 날짜도 미정인 것)"""
+    out = []
+    for key in ('dated', 'wish'):
+        p = PLANS[key]
+        if key == 'dated' and SCOPE['i'] == 2:            # '+ 미정까지'면 이미 기록에 섞여 있음
+            out.append(None)
+            continue
+        out.append(p[p.apply(fn, axis=1)] if p is not None and len(p) else None)
+    return out
+
+
+def with_plans(table_df, plans):
+    """기록 표에 미정(날짜 있는 것)을 같이: 상태 칸에 '미정'"""
+    if plans is None or plans.empty:
+        return with_status(table_df)
+    return with_status(pd.concat([table_df, plans]).sort_values(['날짜', '행'], kind='stable'))
+
+
+def wish_links(wish, key):
+    """날짜도 미정인 기록: 한 줄 안내 + 누르면 고치기"""
+    if wish is None or wish.empty:
+        return
+    st.caption(f"날짜 미정 {len(wish)}건")
+    for r in wish.itertuples():
+        link(f"**{r.제목}**" + (f"  {r.극장}" if r.극장 else "") + (f"  {r.메모}" if r.메모 else ""), 'record', int(r.행),
+             f"{key}_{r.행}")
+
+
 def view_musical(past, df):
-    titles = list(dict.fromkeys([t for t, _ in Counter(past['제목']).most_common()] + list(df['제목'])))
+    plan_titles = [t for k in ('dated', 'wish') if PLANS[k] is not None for t in PLANS[k]['제목']]
+    titles = list(dict.fromkeys([t for t, _ in Counter(past['제목']).most_common()] + list(df['제목']) + plan_titles))
     title = pick("작품", titles, key="pick_title")
     if not title:
         hbar(Counter(past['제목']), '작품', top=25, kind='title', key='ex_titles')
         return
     sub, sub_all = past[past['제목'] == title], df[df['제목'] == title]
+    pick_s = "전체"
+    if sub_all.empty:                                      # 미정으로만 적어 둔 작품
+        und, und_wish = plans_where(lambda r: r['제목'] == title)
+        st.info("아직 보거나 예매한 기록이 없는 작품이에요. 미정으로 적어 둔 기록만 있어요.")
+        if und is not None and len(und):
+            records_table(with_status(und), cols=('상태', '날짜', '극장', '배우', '메모'), newest_first=False,
+                          key=f"m_tbl_und_{abs(hash(title)) % 10 ** 8}")
+        wish_links(und_wish, f"m_wish_{abs(hash(title)) % 10 ** 8}")
+        return
     seasons = list(dict.fromkeys(sub_all.sort_values('날짜')['시즌']))
     if len(seasons) > 1:                                   # 시즌이 여럿이면 골라 보기 (기본: 전체)
         counts = Counter(sub['시즌'])
@@ -2621,12 +2730,19 @@ def view_musical(past, df):
             sub, sub_all = sub[sub['시즌'] == pick_s], sub_all[sub_all['시즌'] == pick_s]
     c = st.columns(4)
     n_free = int((sub['가격'] == 0).sum())                          # 본 공연 중 가격 0원 = 나눔·초대
-    n_plan = int((sub_all['날짜'] > datetime.date.today()).sum())
-    note = ", ".join(x for x in (f"나눔·초대 {n_free}회" if n_free else "", f"예정 {n_plan}회" if n_plan else "") if x)
-    c[0].metric("관람 횟수", f"{len(sub)}회", note or None, delta_color="off")
-    if len(sub):
-        c[1].metric("첫 관람", f"{sub['날짜'].iloc[0]:%Y.%m.%d}")
-        c[2].metric("마지막 관람", f"{sub['날짜'].iloc[-1]:%Y.%m.%d}")
+    is_und = sub_all['미정'].astype(bool)
+    n_plan = int(((sub_all['날짜'] > datetime.date.today()) & ~is_und).sum())
+    und, und_wish = plans_where(lambda r: r['제목'] == title)
+    if pick_s != "전체" and und is not None:
+        und = und[und['시즌'] == pick_s]
+    n_und = int(is_und.sum()) + (0 if und is None else len(und)) + (0 if und_wish is None else len(und_wish))
+    note = ", ".join(x for x in (f"나눔·초대 {n_free}회" if n_free else "", f"예정 {n_plan}회" if n_plan else "",
+                                 f"미정 {n_und}회" if n_und else "") if x)
+    visits_metric(c[0], sub, note)
+    real = sub[sub['_kind'] == 'seen'] if '_kind' in sub else sub      # 첫·마지막은 실제로 본 공연으로
+    if len(real):
+        c[1].metric("첫 관람", f"{real['날짜'].iloc[0]:%Y.%m.%d}")
+        c[2].metric("마지막 관람", f"{real['날짜'].iloc[-1]:%Y.%m.%d}")
     total, n, avg, n_free, _ = money(sub_all)
     if n and not hide_money():
         c[3].metric("쓴 금액", won(total), f"회당 {won(avg)}" if avg else None, delta_color="off")
@@ -2664,8 +2780,9 @@ def view_musical(past, df):
                 chips([t for t, _ in Counter(sub.loc[sub['극장'] != '', '극장']).most_common()], 'theater', f"m_th_{title}")
     with section("전체 기록", "m_records") as opened:
         if opened:
-            records_table(with_status(sub_all), cols=('상태', '날짜', '배우', '자리', '할인', '가격', '이벤트', '메모', '극장'),
+            records_table(with_plans(sub_all, und), cols=('상태', '날짜', '배우', '자리', '할인', '가격', '이벤트', '메모', '극장'),
                           newest_first=False, key=f"m_tbl_{title}")
+            wish_links(und_wish, f"m_wish_{abs(hash(title)) % 10 ** 8}")
 
 
 def view_actor(past, df):
@@ -2679,14 +2796,15 @@ def view_actor(past, df):
     sub, sub_all = past[past['배우목록'].map(has)], df[df['배우목록'].map(has)]
     today = datetime.date.today()
     c = st.columns(4)
-    c[0].metric("관람 횟수", f"{len(sub)}회")
+    visits_metric(c[0], sub)
     c[1].metric("본 작품", f"{sub['제목'].nunique()}편")
     total, n, avg, n_free, _ = money(sub_all)
     if n and not hide_money():
         c[2].metric("이 배우 공연에 쓴 돈", won(total), f"가격 기록 {n}회", delta_color="off")
         c[3].metric("회당 평균", won(avg) if avg else "-")
-    if len(sub):
-        first, last = sub.iloc[0], sub.iloc[-1]
+    real = sub[sub['_kind'] == 'seen'] if '_kind' in sub else sub
+    if len(real):
+        first, last = real.iloc[0], real.iloc[-1]
         d = st.columns(4)
         d[0].metric("첫 관람", f"{first['날짜']:%Y.%m.%d}", f"{(today - first['날짜']).days}일 전", delta_color="off")
         with d[1]:
@@ -2696,10 +2814,15 @@ def view_actor(past, df):
         with d[3]:
             st.caption("최근 작품")
             link(f"**{last['제목']}**", 'title', last['제목'], "act_last")
-    up = sub_all[sub_all['날짜'] > today]
-    if len(up):
-        st.info("이 배우가 나오는 볼 예정 공연: " + ", ".join(
-            f"**{r.제목}** {r.날짜:%m/%d} ({dday(r.날짜)})" for r in up.itertuples()))
+    up = sub_all[(sub_all['날짜'] > today) & ~sub_all['미정'].astype(bool)]
+    und, und_wish = plans_where(lambda r: actor in r['배우목록'])
+    und_info = sub_all[sub_all['미정'].astype(bool)] if SCOPE['i'] == 2 else und    # 범위에 섞였으면 거기서
+    und_up = und_info[und_info['날짜'] >= today] if und_info is not None else None
+    parts = [f"**{r.제목}** {r.날짜:%m/%d} ({dday(r.날짜)})" for r in up.itertuples()]
+    parts += [f"**{r.제목}** {r.날짜:%m/%d} (미정)" for r in und_up.itertuples()] if und_up is not None else []
+    parts += [f"**{r.제목}** (날짜 미정)" for r in und_wish.itertuples()] if und_wish is not None else []
+    if parts:
+        st.info("이 배우가 나오는 볼 예정 공연: " + ", ".join(parts))
 
     history = role_history(df, actor)
     if history:
@@ -2734,8 +2857,9 @@ def view_actor(past, df):
                 hbar(partners, '배우', top=8, kind='actor', key=f"a_p_{actor}")
     with section("전체 기록", "a_records") as opened:
         if opened:
-            records_table(with_status(sub_all), cols=('상태', '날짜', '제목', '배우', '극장', '자리', '가격', '이벤트'),
+            records_table(with_plans(sub_all, und), cols=('상태', '날짜', '제목', '배우', '극장', '자리', '가격', '이벤트'),
                           newest_first=False, key=f"a_tbl_{actor}")
+            wish_links(und_wish, f"a_wish_{abs(hash(actor)) % 10 ** 8}")
 
 
 def top_with_ties(counter, n=3):
@@ -2840,8 +2964,11 @@ def view_theater(past, df):
         return
     sub = has[has['극장명'] == theater]
     sub_all = df[df['극장명'] == theater]
+    und, und_wish = plans_where(lambda r: r['극장명'] == theater)
+    n_und = (int(sub_all['미정'].astype(bool).sum()) + (0 if und is None else len(und))
+             + (0 if und_wish is None else len(und_wish)))
     c = st.columns(4)
-    c[0].metric("관람 횟수", f"{len(sub)}회")
+    visits_metric(c[0], sub, f"미정 {n_und}회" if n_und else None)
     c[1].metric("관", f"{sub['관'].nunique()}개")
     c[2].metric("본 작품", f"{sub['제목'].nunique()}편")
     total, n, avg, *_ = money(sub_all)
@@ -2863,7 +2990,8 @@ def view_theater(past, df):
                         " 앉아 본 자리: " + ", ".join(f"{s}({c})" if c > 1 else s for s, c in seats.most_common())
                         if seats else ""))
             st.markdown("**기록**")
-            records_table(with_status(hsub), cols=('날짜', '제목', '배우', '자리', '가격'), newest_first=False,
+            h_und = und[und['관'] == hall] if und is not None else None
+            records_table(with_plans(hsub, h_und), cols=('상태', '날짜', '제목', '배우', '자리', '가격'), newest_first=False,
                           key=f"th_tbl_{theater}_{hall}")
 
     heading_section_css()
@@ -2889,10 +3017,20 @@ def _explore_cb():
 def page_explore(past, df):
     st.title("탐색")
     st.session_state.setdefault('explore', EXPLORE[0])
-    view = st.segmented_control("보기", EXPLORE, key="explore", label_visibility="collapsed", on_change=_explore_cb)
+    scope = scope_now('ex_scope')
+    a, b = st.columns([3, 2], vertical_alignment="bottom")
+    with a:
+        view = st.segmented_control("보기", EXPLORE, key="explore", on_change=_explore_cb, label_visibility="collapsed")
+    with b:
+        scope_control('ex_scope')
     if view is None:
         view = EXPLORE[0]
     st.session_state['_explore_last'] = view
+    # 탐색은 미정을 표에 '미정'으로 남기고(지출에는 안 넣음), 배역·페어·히트맵·순위에는 범위만큼 같이 셈
+    past, df = scoped(past, df, scope, keep_und=True)
+    if scope:
+        k = Counter(past['_kind'])
+        scope_info(k['ahead'], k['und'], len(PLANS['wish']) if PLANS['wish'] is not None else 0)
     {"작품": view_musical, "배우": view_actor, "극장": view_theater}[view](past, df)
 
 
