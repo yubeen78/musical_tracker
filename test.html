@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no" />
+  <title>관극일지 테스트</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@stlite/browser@1.13.0/build/stlite.css" />
+  <style>
+    body { margin: 0; background: #fff; }
+    #msg { font: 15px/1.6 system-ui, sans-serif; padding: 2rem; color: #333; }
+    #msg code { background: #f3f3f3; padding: 0 .3em; }
+  </style>
+</head>
+<body>
+  <div id="msg">테스트 버전을 불러오는 중…</div>
+  <div id="root"></div>
+  <script type="module">
+    import { mount } from "https://cdn.jsdelivr.net/npm/@stlite/browser@1.13.0/build/stlite.js";
+
+    // 어떤 브랜치를 시험할지: test.html?branch=이름  (안 적으면 dev)
+    const REPO = "yubeen78/musical_tracker";
+    const params = new URLSearchParams(location.search);
+    let branch = params.get("branch") || "dev";
+    if (!/^[\w.\/-]+$/.test(branch)) branch = "dev";
+
+    const url = `https://raw.githubusercontent.com/${REPO}/${branch}/app.py?v=${Date.now()}`;
+    const msg = document.getElementById("msg");
+
+    let code;
+    try {
+      const res = await fetch(url, { cache: "no-store" });
+      if (!res.ok) throw new Error(res.status);
+      code = await res.text();
+    } catch (e) {
+      msg.innerHTML = `<b>${branch}</b> 브랜치의 <code>app.py</code>를 찾지 못했습니다 (${e.message}).<br>
+        브랜치 이름이 맞는지, 방금 올렸다면 몇 분 뒤 새로고침해 보세요.`;
+      throw e;
+    }
+    msg.remove();
+    document.title = `관극일지 테스트 (${branch})`;
+
+    let accent = "#B5485D";
+    try { accent = localStorage.getItem("kg_accent_test") || accent; } catch (e) {}
+
+    mount(
+      {
+        entrypoint: "app.py",
+        files: {
+          "app.py": code,
+          // 이 파일이 있으면 앱이 테스트 모드로 켜지고 /data_test 에 저장함
+          "data_dir.txt": "/data_test",
+        },
+        requirements: ["openpyxl"],
+        // 진짜 사이트(/data)와 다른 저장 공간 → 테스트하다 진짜 기록이 바뀌지 않음
+        idbfsMountpoints: ["/data_test"],
+        streamlitConfig: {
+          "theme.base": "light",
+          "theme.primaryColor": accent,
+          "client.toolbarMode": "minimal",
+          "browser.gatherUsageStats": false,
+        },
+      },
+      document.getElementById("root"),
+    );
+  </script>
+</body>
+</html>

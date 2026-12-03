@@ -30,7 +30,15 @@ from openpyxl import load_workbook
 # ──────────────────────────────────────────────
 IN_BROWSER = sys.platform == "emscripten"          # stlite 로 브라우저에서 돌 때
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-BASE_DIR = "/data" if IN_BROWSER else APP_DIR       # /data = index.html 의 idbfsMountpoints (새로고침해도 남음)
+# test.html 은 data_dir.txt 로 다른 저장 폴더(/data_test)를 알려 줌 → 진짜 기록과 섞이지 않음
+_DATA_DIR_FILE = os.path.join(APP_DIR, "data_dir.txt")
+TEST_MODE = IN_BROWSER and os.path.exists(_DATA_DIR_FILE)
+if IN_BROWSER:
+    BASE_DIR = open(_DATA_DIR_FILE, encoding="utf-8").read().strip() if TEST_MODE else "/data"
+else:
+    BASE_DIR = APP_DIR
+APP_NAME = "관극일지 테스트" if TEST_MODE else "관극일지"
+ACCENT_KEY = "kg_accent_test" if TEST_MODE else "kg_accent"   # 포인트 색도 따로
 BACKUP_PATH = os.path.join(BASE_DIR, "My_Musicals_backup.xlsx")   # 앱을 켤 때의 상태 (하나만 유지)
 COLUMNS = ['뮤지컬 제목', '출연 배우', '관람 날짜', '관람 자리', '극장', '할인', '가격', '이벤트', '메모', '관람', '입금 마감']
 MISSED = '미관람'   # '관람' 칸에 이 값이 있으면 통계에서 빼고 금액에만 포함
@@ -2737,9 +2745,151 @@ def put_excel(data):
     st.cache_resource.clear()
 
 
+# 내려받는 엑셀 꾸미기: 머리글·열 너비·날짜 형식 + 직접 쓸 때 도와주는 목록·안내
+XL_WIDTH = {'뮤지컬 제목': 24, '출연 배우': 34, '관람 날짜': 17, '관람 자리': 14, '극장': 22, '할인': 18, '가격': 11,
+            '이벤트': 16, '메모': 28, '관람': 8, '입금 마감': 17}
+XL_HELP = {
+    '뮤지컬 제목': ('작품', '목록에서 고르거나 새 제목을 그냥 적어요.'),
+    '출연 배우': ('출연 배우', '쉼표로 나눠 적어요. 같은 작품은 배역 순서를 맞추면 배역별 통계가 정확해져요.\n예: 이한별, 최수진, 이채원'),
+    '관람 날짜': ('관람 날짜', '날짜로 적어요. 예: 2026-12-24\n시간은 메모 칸에.'),
+    '관람 자리': ('관람 자리', '예: C열 13, 2층 B 4'),
+    '극장': ('극장', '목록에서 고르거나 새로 적어요. 관까지 적으면 시즌이 더 정확히 나뉘어요.'),
+    '할인': ('할인', '예: 재관할(30%), 조예할, 나눔, 초대권'),
+    '가격': ('가격', '숫자만 적어요. 예: 55000\n나눔·초대는 0, 모르면 비워 둬요.'),
+    '이벤트': ('이벤트', '예: 스페셜 커튼콜, 폴라데이, 사인회'),
+    '메모': ('메모', '자유롭게. 시간·예매처 등'),
+    '관람': ('관람', '안 본(취소한) 공연만 미관람. 본 공연은 비워 둬요.'),
+    '입금 마감': ('입금 마감', '무통장 입금 마감일. 없으면 비워 둬요.'),
+}
+
+
+def pretty_excel(data):
+    """엑셀 바이트 → 꾸민 엑셀 바이트 (값은 건드리지 않음)"""
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.formatting.rule import FormulaRule
+    from openpyxl.worksheet.datavalidation import DataValidation, DataValidationList
+    from openpyxl.formatting.formatting import ConditionalFormattingList
+    from openpyxl.utils import get_column_letter
+    wb = load_workbook(io.BytesIO(data))
+    ws = wb.worksheets[0]
+    head = {str(c.value).strip(): c.column for c in ws[1] if c.value}
+    last = max(ws.max_row, 2)
+    span = last + 1000                                     # 아래로 새로 적을 줄까지
+    hx = lambda c: c.lstrip('#').upper()
+    thin = Side(style='thin', color='DDD7D9')
+    head_fill = PatternFill('solid', fgColor=hx(tint(ACCENT, 0.85)))
+    for c in ws[1]:
+        if not c.value:
+            continue
+        c.font = Font(bold=True, color='2A2830')
+        c.fill = head_fill
+        c.alignment = Alignment(horizontal='center', vertical='center')
+        c.border = Border(bottom=Side(style='medium', color=hx(ACCENT)))
+    ws.row_dimensions[1].height = 24
+    ws.freeze_panes = 'B2'
+    ws.auto_filter.ref = f"A1:{get_column_letter(ws.max_column)}{last}"
+    for name, col in head.items():
+        letter = get_column_letter(col)
+        ws.column_dimensions[letter].width = XL_WIDTH.get(name, 14)
+        fmt = {'관람 날짜': '[$-412]yyyy-mm-dd (aaa)', '입금 마감': '[$-412]yyyy-mm-dd (aaa)', '가격': '#,##0'}.get(name)
+        for r in range(2, last + 1):
+            cell = ws.cell(r, col)
+            if fmt:
+                cell.number_format = fmt
+            cell.border = Border(bottom=thin)
+            cell.alignment = Alignment(vertical='center', horizontal='center' if name in ('관람', '가격') else None)
+    # 고르기 목록 (숨긴 시트)
+    if '목록' in wb.sheetnames:
+        del wb['목록']
+    ls = wb.create_sheet('목록')
+    ls.sheet_state = 'hidden'
+    def col_values(name):
+        if name not in head:
+            return []
+        vals = [ws.cell(r, head[name]).value for r in range(2, last + 1)]
+        cnt = Counter(str(v).strip() for v in vals if v not in (None, ''))
+        return [v for v, _ in cnt.most_common(300)]
+    lists = {'A': col_values('뮤지컬 제목'), 'B': col_values('극장'), 'C': col_values('할인'), 'D': col_values('이벤트')}
+    for letter, vals in lists.items():
+        ls[f'{letter}1'] = {'A': '작품', 'B': '극장', 'C': '할인', 'D': '이벤트'}[letter]
+        for i, v in enumerate(vals, start=2):
+            ls[f'{letter}{i}'] = v
+    # 입력 도우미: 칸을 누르면 안내, 목록 칸은 고르기 (목록에 없는 값도 적을 수 있음)
+    ws.data_validations = DataValidationList()
+    def add_dv(name, **kw):
+        if name not in head:
+            return
+        title, msg = XL_HELP[name]
+        dv = DataValidation(showInputMessage=True, promptTitle=title, prompt=msg, allow_blank=True, **kw)
+        letter = get_column_letter(head[name])
+        dv.add(f"{letter}2:{letter}{span}")
+        ws.add_data_validation(dv)
+    for name, letter in (('뮤지컬 제목', 'A'), ('극장', 'B'), ('할인', 'C'), ('이벤트', 'D')):
+        if lists[letter]:
+            add_dv(name, type='list', formula1=f"='목록'!${letter}$2:${letter}${len(lists[letter]) + 1}",
+                   showErrorMessage=False)
+        else:
+            add_dv(name)
+    add_dv('관람', type='list', formula1='"미관람"', showErrorMessage=True, errorTitle='관람',
+           error='미관람만 적을 수 있어요. 본 공연은 비워 두세요.')
+    add_dv('가격', type='whole', operator='greaterThanOrEqual', formula1='0', showErrorMessage=True,
+           errorTitle='가격', error='숫자만 적어요. 예: 55000')
+    for name in ('출연 배우', '관람 날짜', '관람 자리', '메모', '입금 마감'):
+        add_dv(name)
+    # 색: 앞으로 볼 공연은 연한 포인트 색, 미관람은 회색 글씨
+    ws.conditional_formatting = ConditionalFormattingList()
+    full = f"A2:{get_column_letter(ws.max_column)}{span}"
+    if '관람 날짜' in head:
+        d = get_column_letter(head['관람 날짜'])
+        ws.conditional_formatting.add(full, FormulaRule(formula=[f"AND(${d}2<>\"\",${d}2>TODAY())"],
+                                                        fill=PatternFill('solid', fgColor=hx(tint(ACCENT, 0.92)))))
+    if '관람' in head:
+        k = get_column_letter(head['관람'])
+        ws.conditional_formatting.add(full, FormulaRule(formula=[f'${k}2="미관람"'],
+                                                        font=Font(color='A39A9E', strike=True)))
+    # 시즌 시트도 머리글만 정리
+    if SEASON_SHEET in wb.sheetnames:
+        ss = wb[SEASON_SHEET]
+        for c in ss[1]:
+            if c.value:
+                c.font = Font(bold=True, color='2A2830')
+                c.fill = head_fill
+                c.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
+        ss.freeze_panes = 'A2'
+        for letter, w in zip('ABCDEF', (22, 14, 34, 24, 10, 60)):
+            ss.column_dimensions[letter].width = w
+    # 안내 시트
+    if '안내' in wb.sheetnames:
+        del wb['안내']
+    gs = wb.create_sheet('안내')
+    gs.column_dimensions['A'].width = 14
+    gs.column_dimensions['B'].width = 80
+    gs['A1'] = '관극일지 엑셀 쓰는 법'
+    gs['A1'].font = Font(bold=True, size=14)
+    tips = [('기본', '한 줄에 공연 하나. 첫 번째 시트의 맨 윗줄(칸 이름)은 바꾸지 마세요.'),
+            ('고르기', '작품·극장·할인·이벤트 칸은 오른쪽 화살표로 지금까지 적은 값에서 고를 수 있어요. 새 값은 그냥 적으면 돼요.'),
+            ('색', '앞으로 볼 공연은 연한 색, 미관람은 회색 줄긋기로 보여요.'),
+            ('앱에 반영', '엑셀에서 고친 뒤 앱의 설정 → 기록 파일 → 다른 엑셀로 바꾸기로 올리면 반영돼요.')]
+    for i, (k, v) in enumerate(tips, start=3):
+        gs.cell(i, 1, k).font = Font(bold=True)
+        gs.cell(i, 2, v).alignment = Alignment(wrap_text=True, vertical='top')
+    gs.cell(len(tips) + 4, 1, '칸 설명').font = Font(bold=True, size=12)
+    for i, (name, (_, msg)) in enumerate(XL_HELP.items(), start=len(tips) + 5):
+        gs.cell(i, 1, name).font = Font(bold=True)
+        gs.cell(i, 2, msg.replace('\n', ' ')).alignment = Alignment(wrap_text=True, vertical='top')
+    wb.active = 0
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
 def excel_bytes():
     with open(EXCEL_PATH, 'rb') as f:
-        return f.read()
+        data = f.read()
+    try:
+        return pretty_excel(data)
+    except Exception:          # 꾸미다 실패해도 원본은 받을 수 있게
+        return data
 
 
 def _exported():
@@ -2774,7 +2924,7 @@ def sidebar_export():
 
 def welcome():
     """웹 버전을 처음 열었을 때: 엑셀 올리기 또는 빈 기록으로 시작"""
-    st.markdown("<div class='side-title' style='font-size:2.2rem'>관극일지</div>", unsafe_allow_html=True)
+    st.markdown(f"<div class='side-title' style='font-size:2.2rem'>{APP_NAME}</div>", unsafe_allow_html=True)
     st.write("본 공연을 적어 두면 달력, 통계, 배우와 극장별 기록으로 모아 보여 줘요. "
              "기록은 이 브라우저 안에만 저장되고 어디에도 올라가지 않아요.")
     a, b = st.columns(2, gap="large")
@@ -2827,7 +2977,7 @@ def data_settings():
 # ──────────────────────────────────────────────
 def main():
     global ACCENT
-    st.set_page_config(page_title="관극일지", page_icon=":material/theater_comedy:", layout="wide")
+    st.set_page_config(page_title=APP_NAME, page_icon=":material/theater_comedy:", layout="wide")
     CFG.clear()
     CFG.update(load_settings())
     ACCENT = ACCENTS.get(CFG['accent'], ACCENTS['로즈'])
@@ -2862,7 +3012,7 @@ def main():
 
     if IN_BROWSER and st.session_state.get('_theme_js'):      # 포인트 색 → 다음에 열 때 index.html 이 읽음
         color = st.session_state.pop('_theme_js')
-        run_js(f"<script>try{{window.parent.localStorage.setItem('kg_accent','{color}')}}catch(e){{}}</script>", "theme_js")
+        run_js(f"<script>try{{window.parent.localStorage.setItem('{ACCENT_KEY}','{color}')}}catch(e){{}}</script>", "theme_js")
     if not os.path.exists(EXCEL_PATH):
         if IN_BROWSER:
             welcome()
@@ -2883,7 +3033,9 @@ def main():
     start = str(CFG['start_page']).split()[-1] if str(CFG['start_page']).strip() else ''   # 예전 '🏠 홈' 형식도 읽음
     st.session_state.setdefault('page', start if start in PAGES else PAGES[0])
     with st.sidebar:
-        st.markdown("<div class='side-title'>관극일지</div>", unsafe_allow_html=True)
+        st.markdown(f"<div class='side-title'>{APP_NAME}</div>", unsafe_allow_html=True)
+        if TEST_MODE:
+            st.warning("테스트 페이지예요. 여기 기록은 진짜 사이트와 따로 저장돼요.", icon=":material/science:")
         page = st.radio("메뉴", PAGES, label_visibility="collapsed", key="page")
         n_due = len(deadlines(df)) if len(df) else 0
         if n_due:
