@@ -71,7 +71,7 @@ TYPEFACES = {
 HOME_SECTIONS = {'rate': '별점을 기다리는 공연', 'undecided': '미정 공연', 'years': '연도별과 최근 관람',
                  'top': '많이 본 작품과 배우, 극장'}
 DEFAULTS = {'hide_money': False, 'start_page': "홈", 'font': '보통', 'typeface': '프로그램북', 'home_layout': '타임라인', 'accent': '로즈', 'due_days': 14,
-            'week_start': '월', 'top_n': 10, 'last_export': '', 'recap_hide': '',
+            'week_start': '월', 'top_n': 10, 'last_export': '', 'recap_hide': '', 'excel_name': '', 'excel_since': '',
             'rate_n': 8,
             'open': {'due': True, 'upcoming': False, 'onthisday': True, 'years': False, 'top': True,
                      'rate': True, 'undecided': True}}
@@ -1230,6 +1230,14 @@ def _fine_html(r, nums):
 RATE_GOLD, RATE_EMPTY = "#F2B01E", "#DDD7D9"
 
 
+def star_svg(color):
+    """곧은 별 (글꼴의 ★ 는 서체마다 기울거나 휘어 보여서 직접 그림)"""
+    pts = "12,1.8 14.9,8.6 22.2,9.2 16.6,14 18.3,21.2 12,17.4 5.7,21.2 7.4,14 1.8,9.2 9.1,8.6"
+    return ("data:image/svg+xml," + f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>"
+            f"<polygon points='{pts}' fill='{color}' stroke='{color}' stroke-width='1.2' stroke-linejoin='round'/></svg>"
+            ).replace('#', '%23').replace('<', '%3C').replace('>', '%3E')
+
+
 def _save_review(row, title, date, field, key):
     """감상을 그 자리에서 저장 (티켓 창)"""
     v = st.session_state.get(key)
@@ -1275,9 +1283,10 @@ def rate_bridge(bridge):
         opacity:0; pointer-events:none; }}
     .rate-w {{ display:inline-flex; gap:2px; cursor:pointer; user-select:none; vertical-align:middle; }}
     .rate-w .rs {{ position:relative; width:1.35em; height:1.35em; font-size:1.25rem; line-height:1.35em; }}
-    .rate-w .rs::before {{ content:"★"; position:absolute; inset:0; color:{RATE_EMPTY}; text-align:center; }}
+    .rate-w .rs::before {{ content:""; position:absolute; inset:0; background:url("{star_svg(RATE_EMPTY)}") center/86% no-repeat; }}
     .rate-w .rs i {{ position:absolute; top:0; left:0; bottom:0; overflow:hidden; width:0; }}
-    .rate-w .rs i::before {{ content:"★"; position:absolute; left:0; top:0; width:1.35em; text-align:center; color:{RATE_GOLD}; }}
+    .rate-w .rs i::before {{ content:""; position:absolute; left:0; top:0; width:1.35em; height:1.35em;
+        background:url("{star_svg(RATE_GOLD)}") center/86% no-repeat; }}
     .rate-w .rs b {{ position:absolute; top:0; bottom:0; width:50%; z-index:2; }}
     .rate-w .rs b.l {{ left:0; }} .rate-w .rs b.r {{ right:0; }}
     .rate-w .rv {{ font-size:0.82rem; color:#8A7F83; margin-left:6px; align-self:center; min-width:2em; }}
@@ -3715,6 +3724,9 @@ def page_records(past, df):
                     if y1.button("네, 되돌리기", key="restore_yes"):
                         try:
                             shutil.copyfile(BACKUP_PATH, EXCEL_PATH)
+                            if st.session_state.get('backup_name'):          # 다른 엑셀로 바꿨던 거면 이름도 되돌림
+                                CFG['excel_name'], CFG['excel_since'] = st.session_state.pop('backup_name')
+                                save_settings(CFG)
                             st.session_state.pop('confirm_restore', None)
                             st.session_state.pop('edit_row', None)
                             st.cache_data.clear()
@@ -3872,13 +3884,22 @@ def check_excel(data):
     return None
 
 
-def put_excel(data):
-    """올린 엑셀로 바꿈. 지금 있던 기록은 백업 파일로 옮겨 둠"""
+def excel_name():
+    """지금 쓰는 엑셀의 이름: 웹은 올린 파일 이름을 설정에 기억, 컴퓨터는 실제 파일 이름"""
+    return CFG.get('excel_name') or os.path.basename(EXCEL_PATH) if IN_BROWSER else os.path.basename(EXCEL_PATH)
+
+
+def put_excel(data, name=None):
+    """올린 엑셀로 바꿈. 지금 있던 기록은 백업 파일로 옮겨 둠 (이름도 기억해 두고 되돌리면 같이 돌아감)"""
     if os.path.exists(EXCEL_PATH):
         shutil.copyfile(EXCEL_PATH, BACKUP_PATH)
         st.session_state['backup_time'] = datetime.datetime.now()
+        st.session_state['backup_name'] = (CFG.get('excel_name', ''), CFG.get('excel_since', ''))
     with open(EXCEL_PATH, 'wb') as f:
         f.write(data)
+    CFG['excel_name'] = name or ''
+    CFG['excel_since'] = datetime.date.today().isoformat()
+    save_settings(CFG)
     st.cache_data.clear()
     st.cache_resource.clear()
 
@@ -4126,7 +4147,8 @@ def _exported():
 
 
 def download_excel(key, primary=False):
-    name = f"My_Musicals_{datetime.date.today():%Y%m%d}.xlsx"
+    stem = re.sub(r'(_\d{8})+$', '', os.path.splitext(excel_name())[0]) or "My_Musicals"   # 날짜가 쌓이지 않게
+    name = f"{stem}_{datetime.date.today():%Y%m%d}.xlsx"
     stretch(st.download_button, "엑셀 내려받기", data=excel_bytes(), file_name=name, icon=":material/download:",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             type="primary" if primary else "secondary", on_click=_exported, key=key)
@@ -4165,13 +4187,15 @@ def welcome():
             if problem:
                 st.error(problem)
             else:
-                put_excel(data)
+                put_excel(data, up.name)
                 st.rerun()
     with b:
         st.markdown("##### 처음부터 시작")
         st.caption("머리글만 있는 빈 엑셀을 만들어요. 기록 탭에서 하나씩 추가하면 돼요.")
         if st.button("빈 기록으로 시작하기", type="primary", key="start_blank"):
             blank_workbook(EXCEL_PATH)
+            CFG['excel_name'], CFG['excel_since'] = '새 관극일지.xlsx', datetime.date.today().isoformat()
+            save_settings(CFG)
             st.cache_data.clear()
             st.cache_resource.clear()
             st.session_state['page'] = "기록"
@@ -4182,6 +4206,20 @@ def data_settings():
     """설정 창의 '기록 파일' 칸 (웹 버전)"""
     st.markdown("##### 기록 파일")
     last, _ = export_status()
+    try:
+        mt = datetime.datetime.fromtimestamp(os.path.getmtime(EXCEL_PATH))
+        d_, _, w_ = load_data(EXCEL_PATH, os.path.getmtime(EXCEL_PATH))
+        n_rec = len(d_) + len(w_)
+    except OSError:
+        mt, n_rec = None, 0
+    since = CFG.get('excel_since', '')
+    since = datetime.date.fromisoformat(since) if since else None
+    facts = [f"기록 {n_rec}개"] + ([f"{since.month}월 {since.day}일에 올림"] if since else []) + (
+        [f"마지막 수정 {'오늘' if mt.date() == datetime.date.today() else f'{mt.month}월 {mt.day}일'} {mt:%H:%M}"] if mt else [])
+    st.markdown(f"<div style='border:1px solid #EADFE2;border-radius:12px;padding:14px 18px;margin-bottom:12px'>"
+                f"<div style='font-size:0.78rem;color:{SUB}'>지금 쓰는 엑셀</div>"
+                f"<div style='font-weight:700;font-size:1.05rem;margin:2px 0'>{html.escape(excel_name())}</div>"
+                f"<div style='font-size:0.85rem;color:{SUB}'>{', '.join(facts)}</div></div>", unsafe_allow_html=True)
     a, b = st.columns(2, gap="large")
     with a:
         st.caption("기록은 이 브라우저에만 있어요. 브라우저의 사이트 데이터를 지우면 함께 지워지니, 가끔 내려받아 두세요."
@@ -4195,7 +4233,7 @@ def data_settings():
             if problem:
                 st.error(problem)
             elif st.button("이 엑셀로 바꾸기", type="primary", key="replace_yes"):
-                put_excel(up.getvalue())
+                put_excel(up.getvalue(), up.name)
                 st.session_state.pop('replace_upload', None)
                 st.rerun()
 
@@ -4277,7 +4315,7 @@ def main():
             st.warning(f"입금 마감 {n_due}건 (기록 탭 맨 위)")
         st.divider()
         if IN_BROWSER:
-            st.caption(f"관람 {len(past)}개" + (f", 예정 {n_plan}개" if n_plan else "")
+            st.caption(f"{excel_name()}\n\n관람 {len(past)}개" + (f", 예정 {n_plan}개" if n_plan else "")
                        + (f", 미정 {n_undecided}개" if n_undecided else ""))
             if skipped:
                 st.caption(f"날짜를 읽지 못한 행 {skipped}개는 제외했어요.")
