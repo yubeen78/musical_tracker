@@ -1048,9 +1048,14 @@ def clear_due(row, title, date):
 # 페이지: 홈 (+ 볼 예정)
 # ──────────────────────────────────────────────
 def _sec_cb(name):
+    """칸을 접거나 펴면 기억해 둠 → 새로고침하거나 다음에 열어도 그대로 (설정 파일에 저장)"""
     v = st.session_state.get(f"sec_{name}")
     if isinstance(v, bool):
         st.session_state[f"open_{name}"] = v
+        CFG.setdefault('open', {})[name] = v
+        save_settings(CFG)
+        if name in HOME_SECTIONS:                       # 설정 창의 '펼쳐 둘 칸' 체크도 같이
+            st.session_state[f"set_open_{name}"] = v
 
 
 @contextmanager
@@ -2970,7 +2975,7 @@ def avg_rating_by(rated, key_fn, min_n):
 def rating_section(sub, year, key):
     """통계의 '별점' 칸: 평균·분포·별점 높은 작품/배우/극장"""
     rated = rated_rows(sub)
-    with section("별점", "st_rating") as opened:
+    with section("별점", "st_rating", default=False) as opened:
         if not opened:
             return
         if rated.empty:
@@ -3128,6 +3133,72 @@ def view_musical(past, df):
             wish_links(und_wish, f"m_wish_{abs(hash(title)) % 10 ** 8}")
 
 
+def actor_rating_section(past, df, actor):
+    """배우 화면의 '별점' 칸: 이 배우가 나온 날 vs 다른 날, 작품별, 궁합 좋은 상대, 배역별"""
+    seen_all = past[past['_kind'] == 'seen'] if '_kind' in past else past
+    rated_all = rated_rows(seen_all)
+    on = lambda l: actor in l
+    mine = rated_all[rated_all['배우목록'].map(on)] if len(rated_all) else rated_all
+    if mine.empty:
+        return
+    akey = abs(hash(actor)) % 10 ** 8
+    with section("별점", "a_rating", default=False) as opened:
+        if not opened:
+            return
+        # 1. 같은 작품 안에서 이 배우가 나온 날과 안 나온 날
+        rows, diffs = [], []
+        for t, g in rated_all[rated_all['제목'].isin(set(mine['제목']))].groupby('제목'):
+            has = g['배우목록'].map(on)
+            yes, no = g.loc[has, '별점'], g.loc[~has, '별점']
+            if len(yes) >= 2 and len(no) >= 2:
+                d = yes.mean() - no.mean()
+                rows.append({'작품': t, '이 배우 회차': f"{yes.mean():.1f} ({len(yes)}회)",
+                             '다른 회차': f"{no.mean():.1f} ({len(no)}회)", '차이': round(d, 1)})
+                diffs.append((d, len(yes) + len(no)))
+        st.markdown("**이 배우가 나온 날 vs 다른 날** (같은 작품에서, 양쪽 다 2회 이상 별점을 남긴 작품만)")
+        if rows:
+            avg_d = sum(d * n for d, n in diffs) / sum(n for _, n in diffs)
+            color = "#2E7D5B" if avg_d > 0.05 else "#B5485D" if avg_d < -0.05 else SUB
+            st.markdown(f"<div style='font-size:1.05rem;margin:2px 0 8px'>이 배우가 나오면 평균 "
+                        f"<b style='color:{color};font-size:1.35rem'>{avg_d:+.1f}점</b></div>", unsafe_allow_html=True)
+            tv = pd.DataFrame(rows).sort_values('차이', ascending=False)
+            tk = f"a_vs_{akey}"
+
+            def _vcb():
+                cells = st.session_state.get(tk, {}).get('selection', {}).get('cells') or []
+                if cells:
+                    go('title', tv.iloc[cells[0][0]]['작품'])
+            stretch(st.dataframe, tv, hide_index=True, key=tk, on_select=_vcb, selection_mode='single-cell',
+                    column_config={'차이': st.column_config.NumberColumn('차이', format='%+.1f')})
+        else:
+            st.caption("같은 작품에서 이 배우가 안 나온 회차와 비교할 만큼 별점이 쌓이지 않았어요.")
+        a, b = st.columns(2)
+        with a:
+            st.markdown("**작품별 평균 별점**")
+            hbar(avg_rating_by(mine, lambda r: [r.제목], 1), '작품', top=15, kind='title', key=f"a_rt_{akey}",
+                 value_title='평균', fmt='.1f', domain_max=5.6)
+        with b:
+            st.markdown("**궁합 좋은 상대 배우** (같은 무대 2회 이상, 별점 순)")
+            hbar(avg_rating_by(mine, lambda r: [x for x in r.배우목록 if x != actor], 2), '배우', top=15, kind='actor',
+                 key=f"a_ra_{akey}", value_title='평균', fmt='.1f', domain_max=5.6)
+        # 4. 배역별 (캐스팅을 등록한 시즌만)
+        acc, memo = defaultdict(list), {}
+        for r in mine.itertuples():
+            k = (r.제목, r.시즌시작)
+            if k not in memo:
+                memo[k] = season_casting(df, *k)
+            role = next((role for role, actors in memo[k] if actor in actors), None)
+            if role:
+                acc[(r.제목, role)].append(float(r.별점))
+        if acc:
+            st.markdown("**배역별 평균 별점** (캐스팅을 등록한 시즌만)")
+            rv = pd.DataFrame([{'작품': t, '배역': role, '평균 별점': round(sum(v) / len(v), 1), '회차': len(v)}
+                               for (t, role), v in acc.items()]).sort_values('평균 별점', ascending=False)
+            stretch(st.dataframe, rv, hide_index=True,
+                    column_config={'평균 별점': st.column_config.NumberColumn('평균 별점', format='%.1f'),
+                                   '회차': st.column_config.NumberColumn('회차', format='%d회')})
+
+
 def view_actor(past, df):
     counts = actor_counter(past)
     names = list(dict.fromkeys([a for a, _ in counts.most_common()] + [a for l in df['배우목록'] for a in l]))
@@ -3181,6 +3252,8 @@ def view_actor(past, df):
                         go('title', hv.iloc[cells[0][0]]['작품'])
                 stretch(st.dataframe, hv, hide_index=True, key=hkey, on_select=_hcb, selection_mode='single-cell',
                         column_config={'횟수': st.column_config.NumberColumn('횟수', format='%d회')})
+
+    actor_rating_section(past, df, actor)
 
     a, b = st.columns(2)
     with a:
