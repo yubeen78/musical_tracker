@@ -851,20 +851,20 @@ def axis_top(series, pad):
     return float(m) * pad if pd.notna(m) and m > 0 else 1.0
 
 
-def hbar(counter, label, top=15, kind=None, key=None, height_per=26, value_title='횟수'):
-    """가로 막대그래프 (많은 순). kind 를 주면 막대를 눌러 이동"""
+def hbar(counter, label, top=15, kind=None, key=None, height_per=26, value_title='횟수', fmt=None, domain_max=None):
+    """가로 막대그래프 (많은 순). kind 를 주면 막대를 눌러 이동. fmt·domain_max: 별점처럼 소수·만점이 있는 값"""
     items = counter.most_common(top) if isinstance(counter, Counter) else list(counter)[:top]
     if not items:
         st.caption("기록이 없어요.")
         return
     data = pd.DataFrame(items, columns=[label, value_title])
-    fmt = ',.0f' if value_title != '횟수' else 'd'
+    fmt = fmt or (',.0f' if value_title != '횟수' else 'd')
     base = alt.Chart(data).encode(
         y=alt.Y(f'{label}:N', sort='-x', title=None,
                 axis=alt.Axis(labelLimit=0, labelOverlap=False, labelColor=INK, labelFontSize=chart_fs() + 1,
                               labelPadding=8, domain=False, ticks=False)),
         x=alt.X(f'{value_title}:Q', title=None, axis=None,      # 막대 끝에 숫자가 있으니 아래 눈금·격자는 뺌
-                scale=alt.Scale(domain=[0, axis_top(data[value_title], 1.18)])))   # 오른쪽 숫자가 잘리지 않게 여유
+                scale=alt.Scale(domain=[0, domain_max or axis_top(data[value_title], 1.18)])))   # 오른쪽 숫자가 잘리지 않게 여유
     bar = base.mark_bar(color=ACCENT, cornerRadiusEnd=4, cursor='pointer' if kind else 'default').encode(
         tooltip=[label, alt.Tooltip(f'{value_title}:Q', format=fmt)])
     if kind:
@@ -1370,7 +1370,7 @@ def star_input(r, key, autosave=True, bridge="rate_bridge"):
     v = s.get(k) or 0
     cells = "".join(f"<span class='rs'><i style='width:{max(0, min(1, v - i)) * 100:.0f}%'></i>"
                     f"<b class='l' data-v='{i + 0.5:g}'></b><b class='r' data-v='{i + 1}'></b></span>" for i in range(5))
-    st.markdown(f"<span class='rate-w' data-key='{k}' data-bridge='{bridge}' data-v='{v:g}' title='왼쪽 절반을 누르면 반 개'>"
+    st.markdown(f"<span class='rate-w' data-key='{k}' data-bridge='{bridge}' data-v='{v:g}'>"
                 f"{cells}<span class='rv'>{f'{v:g}' if v else ''}</span></span>", unsafe_allow_html=True)
     return k
 
@@ -1845,7 +1845,7 @@ def recap_data(past, df, year):
         return None
     before = past[past['연도'] < year]
     n = len(seen)
-    d = {'year': year, 'n': n, 'titles': seen['제목'].nunique(), 'first': seen.iloc[0], 'last': seen.iloc[-1],
+    d = {'year': year, 'n': n, 'seen': seen, 'titles': seen['제목'].nunique(), 'first': seen.iloc[0], 'last': seen.iloc[-1],
          'theaters': seen.loc[seen['극장명'] != '', '극장명'].nunique(),
          'spend': money(df[df['연도'] == year])[0],
          'ahead': int(((df['연도'] == year) & (df['날짜'] > today)).sum()) if len(df) else 0}
@@ -2090,8 +2090,12 @@ def recap_html(d):
     if d['gap']:
         g, a, b = d['gap']
         small.append(("가장 길게 쉰 날", f"{g}<small>일</small>", f"{a.month}월 {a.day}일부터 {b.month}월 {b.day}일까지"))
+    rr = rated_rows(d['seen'])
+    if len(rr) >= 3:
+        small.insert(0, ("평균 별점", f"{rr['별점'].mean():.1f}<small>점</small>",
+                         f"별점 남긴 {len(rr)}회 중 5점이 {int((rr['별점'] >= 5).sum())}번"))
     tiles += [f"<div class='rc-sm'><div class='rc-k'>{k}</div><div class='{'rc-n' if '<small>' in v else 'rc-t'} hd'>{v}</div>"
-              f"<div class='rc-d'>{e(t)}</div></div>" for k, v, t in small[:4]]
+              f"<div class='rc-d'>{e(t)}</div></div>" for k, v, t in small[:5]]
     out.append("<section class='rc-sec'><div class='rc-sh'><h2 class='hd'>몰랐던 내 취향</h2>"
                f"<span>날짜, 공연 시간, 자리로 본 {year}년</span></div><div class='rc-grid4'>" + "".join(tiles) + "</div></section>")
 
@@ -2520,7 +2524,7 @@ def page_calendar(past, df):
             if month_df.empty:
                 st.caption("이 달에는 기록이 없어요.")
             else:
-                records_table(with_status(month_df), cols=('상태', '날짜', '제목', '배우', '극장', '자리', '할인', '가격'),
+                records_table(with_status(month_df), cols=('상태', '날짜', '제목', '배우', '극장', '자리', '별점', '할인', '가격'),
                               newest_first=False, key=f"cal_tbl_{y}_{m}")
 
     hide = hide_money()
@@ -2532,8 +2536,10 @@ def page_calendar(past, df):
                 sub = year_df[year_df['월'] == mm]
                 t, n, a, f, _ = money(sub)
                 seen = int(((sub['날짜'] <= today) & ~sub['미관람'].astype(bool)).sum())
+                rr = rated_rows(sub)
                 rows.append({'월': f"{mm}월", '관람': seen, '예정': int((sub['날짜'] > today).sum()),
-                             '지출': t, '회당 평균': a or 0, '나눔·초대': f})
+                             '지출': t, '회당 평균': a or 0, '나눔·초대': f,
+                             '평균 별점': f"{rr['별점'].mean():.1f}" if len(rr) else ''})
             settle = pd.DataFrame(rows)
             order = [f"{i}월" for i in range(1, 13)]
             chart_data = settle.assign(연월=[(y, i) for i in range(1, 13)])
@@ -2551,7 +2557,9 @@ def page_calendar(past, df):
                     show[col] = show[col].map(lambda v: won(v) if v else '')
                 total_row = pd.DataFrame([{'월': '합계', '관람': settle['관람'].sum(), '예정': settle['예정'].sum(),
                                            '지출': won(settle['지출'].sum()), '회당 평균': '',
-                                           '나눔·초대': settle['나눔·초대'].sum()}])
+                                           '나눔·초대': settle['나눔·초대'].sum(),
+                                           '평균 별점': (f"{rated_rows(year_df)['별점'].mean():.1f}"
+                                                     if len(rated_rows(year_df)) else '')}])
                 table = pd.concat([show, total_row])
                 if hide:
                     table = table.drop(columns=['지출', '회당 평균'])
@@ -2720,6 +2728,8 @@ def page_stats(past, df):
                         ms = [(f"{m}월", money(sub_all[sub_all['월'] == m])[0]) for m in range(1, 13)]
                         vbar(pd.DataFrame(ms, columns=['월', '지출']), '월', y='지출', order=order, fmt=',.0f',
                              kind='month_of_year', key=f"stat_mw_{year}", color=tint(ACCENT, 0.4))
+
+    rating_section(sub, year, f"st_rate_{year}")
 
     with section("회전문 랭킹", "st_revisit") as opened:
         if opened:
@@ -2931,6 +2941,77 @@ def season_panel(df, title):
             _season_write(sheet_reset_split, title)
 
 
+def rated_rows(sub):
+    return sub[sub['별점'].notna()] if '별점' in sub and len(sub) else sub.iloc[0:0]
+
+
+def rating_line(sub):
+    """'평균 별점 4.3 (8회), 최고의 회차 …' 한 줄 (작품·배우·극장 화면)"""
+    rated = rated_rows(sub[sub['_kind'] == 'seen'] if '_kind' in sub else sub)
+    if rated.empty:
+        return
+    best = rated.sort_values(['별점', '날짜'], ascending=[False, False]).iloc[0]
+    st.markdown(f"<div style='margin:-6px 0 14px;color:{SUB};font-size:0.9rem'>평균 별점 "
+                f"<b style='color:#C98A00'>{rated['별점'].mean():.1f}</b> ({len(rated)}회), 최고의 회차 "
+                f"{best['날짜']:%Y.%m.%d} {html.escape(best['제목'])} {stars(best['별점'])}"
+                + (f" “{html.escape(best['감상'])}”" if best['감상'] else "") + "</div>", unsafe_allow_html=True)
+
+
+def avg_rating_by(rated, key_fn, min_n):
+    """[(이름, 평균)] 평균 높은 순 (min_n 번 이상 별점을 준 것만)"""
+    acc = defaultdict(list)
+    for r in rated.itertuples():
+        for k in key_fn(r):
+            acc[k].append(float(r.별점))
+    out = [(k, round(sum(v) / len(v), 2)) for k, v in acc.items() if len(v) >= min_n]
+    return sorted(out, key=lambda x: (-x[1], x[0]))
+
+
+def rating_section(sub, year, key):
+    """통계의 '별점' 칸: 평균·분포·별점 높은 작품/배우/극장"""
+    rated = rated_rows(sub)
+    with section("별점", "st_rating") as opened:
+        if not opened:
+            return
+        if rated.empty:
+            st.caption("아직 별점을 남긴 공연이 없어요. 홈의 '별점을 기다리는 공연'이나 달력의 티켓에서 별을 눌러 보세요.")
+            return
+        avg = rated['별점'].mean()
+        best = rated.sort_values(['별점', '날짜'], ascending=[False, False]).iloc[0]
+        c = st.columns(4)
+        c[0].metric("평균 별점", f"{avg:.1f}", f"{len(sub)}회 중 {len(rated)}회 남김", delta_color="off")
+        c[1].metric("5점 준 공연", f"{int((rated['별점'] >= 5).sum())}회")
+        c[2].metric("가장 많이 준 점수", f"{rated['별점'].round(1).mode().iloc[0]:g}점")
+        with c[3]:
+            st.caption("최고의 회차")
+            link(f"**{best['제목']}** {best['날짜']:%m.%d} {stars(best['별점'])}", 'record', int(best['행']), f"{key}_best",
+                 help_text=best['감상'] or None)
+        a, b = st.columns(2)
+        with a:
+            st.markdown("**별점 분포**")
+            steps = [x / 2 for x in range(1, 11)]
+            cnt = Counter(round(float(v) * 2) / 2 for v in rated['별점'])
+            vbar(pd.DataFrame([(f"{x:g}", cnt.get(x, 0)) for x in steps], columns=['별점', '횟수']), '별점',
+                 order=[f"{x:g}" for x in steps], height=230, key=f"{key}_dist")
+            if year == "전체" and rated['연도'].nunique() > 1:
+                st.markdown("**연도별 평균 별점**")
+                ys = rated.groupby('연도')['별점'].mean().round(2)
+                vbar(pd.DataFrame({'연도': ys.index, '평균': ys.values}), '연도', y='평균', fmt='.1f', height=200,
+                     key=f"{key}_years")
+        with b:
+            top_n = CFG.get('top_n', 10)
+            st.markdown("**별점 높은 작품** (2회 이상)")
+            hbar(avg_rating_by(rated, lambda r: [r.제목], 2), '작품', top=top_n, kind='title', key=f"{key}_t",
+                 value_title='평균', fmt='.1f', domain_max=5.6)
+            st.markdown("**별점 높은 배우** (3회 이상)")
+            hbar(avg_rating_by(rated, lambda r: r.배우목록, 3), '배우', top=top_n, kind='actor', key=f"{key}_a",
+                 value_title='평균', fmt='.1f', domain_max=5.6)
+            th = avg_rating_by(rated[rated['극장명'] != ''], lambda r: [r.극장명], 3)
+            if th:
+                st.markdown("**별점 높은 극장** (3회 이상)")
+                hbar(th, '극장', top=top_n, kind='theater', key=f"{key}_th", value_title='평균', fmt='.1f', domain_max=5.6)
+
+
 def plans_where(fn):
     """미정 기록 중 조건에 맞는 것: (날짜 있는 것, 날짜도 미정인 것)"""
     out = []
@@ -3002,13 +3083,7 @@ def view_musical(past, df):
     total, n, avg, n_free, _ = money(sub_all)
     if n and not hide_money():
         c[3].metric("쓴 금액", won(total), f"회당 {won(avg)}" if avg else None, delta_color="off")
-    rated = real[real['별점'].notna()]
-    if len(rated):
-        best = rated.sort_values(['별점', '날짜'], ascending=[False, False]).iloc[0]
-        st.markdown(f"<div style='margin:-6px 0 14px;color:{SUB};font-size:0.9rem'>평균 별점 "
-                    f"<b style='color:{ACCENT}'>{rated['별점'].mean():.1f}</b> ({len(rated)}회), 최고의 회차 "
-                    f"{best['날짜']:%Y.%m.%d} {stars(best['별점'])}" + (f" “{html.escape(best['감상'])}”" if best['감상'] else "")
-                    + "</div>", unsafe_allow_html=True)
+    rating_line(real)
 
     with section("시즌과 배역", "m_season", default=False) as opened:
         if opened:
@@ -3033,6 +3108,11 @@ def view_musical(past, df):
         with section("배우별", "m_actors") as opened:
             if opened:
                 hbar(actor_counter(sub), '배우', top=30, kind='actor', key=f"m_act_{title}")
+                by_actor = avg_rating_by(rated_rows(sub), lambda r: r.배우목록, 2)
+                if by_actor:
+                    st.markdown("**이 작품에서 별점이 높았던 배우** (2회 이상)")
+                    hbar(by_actor, '배우', top=15, kind='actor', key=f"m_act_r_{title}", value_title='평균', fmt='.1f',
+                         domain_max=5.6)
     with b:
         with section("연도별", "m_years") as opened:
             if opened:
@@ -3061,6 +3141,7 @@ def view_actor(past, df):
     c = st.columns(4)
     visits_metric(c[0], sub)
     c[1].metric("본 작품", f"{sub['제목'].nunique()}편")
+    rating_line(sub)
     total, n, avg, n_free, _ = money(sub_all)
     if n and not hide_money():
         c[2].metric("이 배우 공연에 쓴 돈", won(total), f"가격 기록 {n}회", delta_color="off")
@@ -3233,6 +3314,7 @@ def view_theater(past, df):
     c = st.columns(4)
     visits_metric(c[0], sub, f"미정 {n_und}회" if n_und else None)
     c[1].metric("관", f"{sub['관'].nunique()}개")
+    rating_line(sub)
     c[2].metric("본 작품", f"{sub['제목'].nunique()}편")
     total, n, avg, *_ = money(sub_all)
     if n and not hide_money():
@@ -3428,7 +3510,7 @@ def record_form(df, rec=None):
         r1, r2, r3 = st.columns([1.3, 0.6, 3], vertical_alignment="bottom")
         holder = SimpleNamespace(행=int(rec['행']) if editing else 0, 별점=rating, 제목=title, 날짜=date)
         with r1:
-            st.caption("별점 (왼쪽 절반을 누르면 반 개)")
+            st.caption("별점")
             rate_bridge("rate_bridge")
             wk = star_input(holder, k + "_stars", autosave=False)
         tk = wk + '_txt'
