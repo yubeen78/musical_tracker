@@ -1132,7 +1132,9 @@ def ticket_css():
     /* 캐스팅보드: 연한 판 위의 흰 아크릴 명패 (누르면 배우 화면) */
     .st-key-tkboard {{ background:#F5F2F3; border-radius:8px; padding:10px; }}
     .st-key-tkboard [role="radiogroup"] {{ flex-wrap:nowrap !important; overflow-x:auto; overflow-y:hidden; gap:8px;
-        scrollbar-width:thin; }}
+        scrollbar-width:thin; scrollbar-color:transparent transparent; }}
+    /* 스크롤 막대는 명패 판에 마우스를 올렸을 때만 (자리는 늘 비워 둬서 올려도 판이 출렁이지 않음) */
+    .st-key-tkboard:hover [role="radiogroup"] {{ scrollbar-color:#D9D3D5 transparent; }}
     .st-key-tkboard [role="radiogroup"] > button {{ flex-shrink:0; background:#fff; border:1px solid #E6E0E2;
         border-radius:4px; padding:7px 16px; min-height:0; box-shadow:none; }}
     .st-key-tkboard [role="radiogroup"] > button p {{ font-family:var(--head-font) !important; font-weight:600;
@@ -2091,6 +2093,10 @@ def ticket_dialog(row, df, nonce=0):
     r = next(hit.itertuples())
     ticket_css()
     st.markdown("""<style>
+    /* Streamlit 창은 긴 내용을 위해 위쪽에 붙어 뜸 → 티켓 창만 화면 가운데로 */
+    [data-testid="stDialog"]:has(.st-key-tkdlg) { display:flex !important; align-items:center !important;
+        justify-content:center !important; }
+    [data-testid="stDialog"]:has(.st-key-tkdlg) > div { margin:auto !important; }
     [data-testid="stDialog"] div:has(> section[role="dialog"] .st-key-tkdlg) { width:min(620px, 94vw) !important;
         max-width:none !important; background:transparent !important; box-shadow:none !important; border:0 !important; }
     section[role="dialog"]:has(.st-key-tkdlg) { width:min(620px, 94vw) !important; max-width:none !important;
@@ -2098,11 +2104,13 @@ def ticket_dialog(row, df, nonce=0):
     section[role="dialog"]:has(.st-key-tkdlg) > button[aria-label="Close"],
     section[role="dialog"]:has(.st-key-tkdlg) > h2 { display:none !important; }
     section[role="dialog"]:has(.st-key-tkdlg) > div { padding:0 !important; margin:0 !important; }
-    .st-key-tkdlg [data-testid="stElementContainer"]:has(span[data-open]) { display:none !important; }
+    .st-key-tkdlg [data-testid="stElementContainer"]:has(span[data-open]),
+    section[role="dialog"]:has(.st-key-tkdlg) [data-testid="stElementContainer"]:has(> div > [data-testid="stMarkdown"] style) {
+        display:none !important; }   /* <style> 만 든 칸이 차지하던 틈 (숨겨도 스타일은 그대로 적용됨) */
     [data-testid="stDialog"] div:has(> section[role="dialog"] .st-key-tkdlg)::before,
     [data-testid="stDialog"] div:has(> section[role="dialog"] .st-key-tkdlg)::after { display:none !important; }
     .st-key-tkdlg .st-key-tkhero { box-sizing:border-box !important; width:100% !important; max-width:100% !important;
-        box-shadow:0 24px 60px rgba(30, 10, 20, 0.35); }
+        box-shadow:0 10px 36px rgba(30, 10, 20, 0.22); }
     .st-key-tkdlg .st-key-tkboard { box-sizing:border-box !important; max-width:100% !important; }
     .st-key-tkdlg .st-key-tktitle_hero { padding-right:40px; }
     .st-key-tkd_x { position:absolute !important; top:12px; right:12px; width:auto !important; z-index:3; }
