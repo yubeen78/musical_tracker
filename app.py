@@ -18,6 +18,7 @@ import threading
 import itertools
 from collections import Counter, defaultdict
 from copy import copy
+from types import SimpleNamespace
 from contextlib import contextmanager
 
 import pandas as pd
@@ -42,11 +43,11 @@ APP_NAME = "관극일지 테스트" if TEST_MODE else "관극일지"
 ACCENT_KEY = "kg_accent_test" if TEST_MODE else "kg_accent"   # 포인트 색도 따로
 BACKUP_PATH = os.path.join(BASE_DIR, "My_Musicals_backup.xlsx")   # 앱을 켤 때의 상태 (하나만 유지)
 COLUMNS = ['뮤지컬 제목', '출연 배우', '관람 날짜', '관람 자리', '극장', '할인', '가격', '이벤트', '메모', '관람', '입금 마감',
-           '공연 시간', '양도 금액']
+           '공연 시간', '양도 금액', '별점', '감상']
 MISSED = '미관람'   # '관람' 칸에 이 값이 있으면 통계에서 빼고 금액에만 포함
 UNDECIDED = '미정'  # 아직 표를 안 잡은 공연 → 통계·지출 모두 빼고 따로 보여 줌 (날짜를 비워도 됨)
-DATE_COL, PRICE_COL, STATUS_COL, DUE_COL, TIME_COL, RESALE_COL = 3, 7, 10, 11, 12, 13
-PLANS = {'dated': None, 'wish': None}   # 미정 기록 (main 에서 채움): 날짜 있는 것 / 날짜도 미정인 것
+DATE_COL, PRICE_COL, STATUS_COL, DUE_COL, TIME_COL, RESALE_COL, RATING_COL, REVIEW_COL = 3, 7, 10, 11, 12, 13, 14, 15
+PLANS = {'dated': None, 'wish': None, 'seen': None}   # 미정 기록 (main 에서 채움): 날짜 있는 것 / 날짜도 미정인 것
 
 # 띄어쓰기가 들어 있지만 '극장 이름' 하나로 읽어야 하는 곳 (관 이름과 나누지 않음)
 MULTI_WORD_THEATERS = ['SA HALL', '소극장 산울림', 'et theatre']
@@ -67,10 +68,13 @@ TYPEFACES = {
            'https://fonts.googleapis.com/css2?family=Gowun+Batang:wght@400;700&family=Gowun+Dodum&display=swap'),
     '기본': ('', '', ''),
 }
-HOME_SECTIONS = {'years': '연도별과 최근 관람', 'top': '많이 본 작품과 배우, 극장'}
+HOME_SECTIONS = {'rate': '별점을 기다리는 공연', 'undecided': '미정 공연', 'years': '연도별과 최근 관람',
+                 'top': '많이 본 작품과 배우, 극장'}
 DEFAULTS = {'hide_money': False, 'start_page': "홈", 'font': '보통', 'typeface': '프로그램북', 'home_layout': '타임라인', 'accent': '로즈', 'due_days': 14,
-            'week_start': '월', 'top_n': 10, 'last_export': '', 'recap_hide': '',
-            'open': {'due': True, 'upcoming': False, 'onthisday': True, 'years': False, 'top': True}}
+            'week_start': '월', 'top_n': 10, 'last_export': '', 'recap_hide': '', 'excel_name': '', 'excel_since': '',
+            'rate_n': 8,
+            'open': {'due': True, 'upcoming': False, 'onthisday': True, 'years': False, 'top': True,
+                     'rate': True, 'undecided': True}}
 CFG = {}
 
 
@@ -189,6 +193,31 @@ def parse_time(v):
     return f"{h:02d}:{mm:02d}" if h < 24 and mm < 60 else text
 
 
+def parse_rating(v):
+    """별점 0.5~5 (소수 한 자리까지, 4.7 도 됨). 엑셀에 '★★★★' 처럼 적어도 읽음. 없거나 범위 밖이면 None"""
+    if v is None or v == '' or (isinstance(v, float) and pd.isna(v)):
+        return None
+    try:
+        if pd.isna(v):
+            return None
+    except (TypeError, ValueError):
+        pass
+    text = str(v).strip()
+    if '★' in text:
+        n = text.count('★') + (0.5 if '½' in text else 0)
+    else:
+        try:
+            n = float(text.replace('점', ''))
+        except ValueError:
+            return None
+    return round(n, 1) if 0.5 <= n <= 5 else None
+
+
+def stars(n):
+    """표·글 안의 별점: '★ 4.5'"""
+    return '' if n is None or pd.isna(n) else f"★ {float(n):g}"
+
+
 def parse_price(v):
     """48200 / '₩48,200' / '48,200원' → 48200, 비었거나 숫자가 없으면 None"""
     if v is None or v == '' or (isinstance(v, float) and pd.isna(v)):
@@ -280,10 +309,11 @@ def load_data(path, mtime):
             '할인': get('할인'), '가격': parse_price(raw.get('가격')), '이벤트': get('이벤트'),
             '메모': get('메모'), '미관람': get('관람') == MISSED, '마감': format_due(parse_due(get('입금 마감') or get('마감'))), '행': excel_row,
             '시간': parse_time(raw.get('공연 시간')), '양도': parse_price(raw.get('양도 금액')), '미정': undecided,
+            '별점': parse_rating(raw.get('별점')), '감상': get('감상'),
         })
     wb.close()
     cols = ['날짜', '제목', '배우', '자리', '극장', '극장명', '관', '할인', '가격', '이벤트', '메모', '미관람', '마감', '행',
-            '시간', '양도', '미정']
+            '시간', '양도', '미정', '별점', '감상']
     wish = pd.DataFrame(wish, columns=cols)
     wish['배우목록'] = wish['배우'].map(split_cast)
     wish['가격'] = wish['가격'].astype('Int64')
@@ -296,6 +326,7 @@ def load_data(path, mtime):
     df['월'] = df['날짜'].map(lambda d: d.month)
     df['배우목록'] = df['배우'].map(split_cast)
     df['양도'] = df['양도'].astype('Int64')
+    df['별점'] = pd.to_numeric(df['별점'], errors='coerce')
     return df, skipped, wish
 
 
@@ -598,12 +629,12 @@ def style_like(cell, src, col):
 
 
 def row_values(title, cast, date, seat, theater, discount='', price=None, event='', memo='', status='', due='',
-               time='', resale=None):
+               time='', resale=None, rating=None, review=''):
     """엑셀 한 줄 (COLUMNS 순서). status: '' / '미관람' / '미정', date 는 미정일 때만 None 가능"""
     return [title, ", ".join(cast) if isinstance(cast, (list, tuple)) else cast,
             datetime.datetime.combine(date, datetime.time()) if date else None, seat or None, theater or None,
             discount or None, price, event or None, memo or None, status or None, due or None,
-            time or None, resale]
+            time or None, resale, rating, review or None]
 
 
 def check_row(ws, row, title, date):
@@ -672,7 +703,7 @@ def update_record(row, old_title, old_date, title, cast, date, seat, theater, pa
 
 
 EDIT_FIELDS = {'제목': 1, '배우': 2, '날짜': 3, '자리': 4, '극장': 5, '할인': 6, '가격': 7, '이벤트': 8, '메모': 9,
-               '관람': 10, '입금 마감': 11, '시간': 12, '양도 금액': 13}
+               '관람': 10, '입금 마감': 11, '시간': 12, '양도 금액': 13, '별점': 14, '감상': 15}
 
 
 def apply_table_edits(changes, path=EXCEL_PATH):
@@ -697,6 +728,8 @@ def apply_table_edits(changes, path=EXCEL_PATH):
                 cell.number_format = '₩#,##0'
             elif name == '관람':
                 v = v if v in (MISSED, UNDECIDED) else None
+            elif name == '별점':
+                v = parse_rating(None if v is None or (isinstance(v, float) and pd.isna(v)) else v)
             elif name == '시간':
                 v = parse_time(v) or None
             elif name == '배우':
@@ -729,8 +762,27 @@ def go(kind, value):
     elif kind == 'year':
         s.page, s.stat_year = "통계", int(value)
     elif kind == 'record':
+        if s.get('page') != "기록":            # 고치고 나면 원래 보던 화면(같은 작품·달 등)으로 돌아가게 기억
+            s['return_to'] = {'page': s.get('page'), 'row': value, **{k: s[k] for k in RETURN_KEYS if k in s}}
         s.page, s.edit_row = "기록", value
         s.pop('rec_table', None)
+
+
+RETURN_KEYS = ('explore', 'pick_title', 'pick_actor', 'pick_theater', 'cal_y', 'cal_m', 'stat_year', 'stat_scope',
+               'ex_scope', 'recap_once', 'recap_y')
+
+
+def back_from_edit(row, msg=None):
+    """이 기록을 다른 화면에서 고치러 왔으면 그 화면으로 돌아감 (메뉴는 다음 실행 맨 앞에서 바꿈). 돌아가면 True"""
+    s = st.session_state
+    rt = s.get('return_to')
+    if not rt or rt.get('row') != row:
+        return False
+    s.pop('return_to', None)
+    s['_goto'] = rt
+    if msg:
+        s['toast'] = msg
+    return True
 
 
 def _chart_cb(key, label, kind):
@@ -799,20 +851,20 @@ def axis_top(series, pad):
     return float(m) * pad if pd.notna(m) and m > 0 else 1.0
 
 
-def hbar(counter, label, top=15, kind=None, key=None, height_per=26, value_title='횟수'):
-    """가로 막대그래프 (많은 순). kind 를 주면 막대를 눌러 이동"""
+def hbar(counter, label, top=15, kind=None, key=None, height_per=26, value_title='횟수', fmt=None, domain_max=None):
+    """가로 막대그래프 (많은 순). kind 를 주면 막대를 눌러 이동. fmt·domain_max: 별점처럼 소수·만점이 있는 값"""
     items = counter.most_common(top) if isinstance(counter, Counter) else list(counter)[:top]
     if not items:
         st.caption("기록이 없어요.")
         return
     data = pd.DataFrame(items, columns=[label, value_title])
-    fmt = ',.0f' if value_title != '횟수' else 'd'
+    fmt = fmt or (',.0f' if value_title != '횟수' else 'd')
     base = alt.Chart(data).encode(
         y=alt.Y(f'{label}:N', sort='-x', title=None,
                 axis=alt.Axis(labelLimit=0, labelOverlap=False, labelColor=INK, labelFontSize=chart_fs() + 1,
                               labelPadding=8, domain=False, ticks=False)),
         x=alt.X(f'{value_title}:Q', title=None, axis=None,      # 막대 끝에 숫자가 있으니 아래 눈금·격자는 뺌
-                scale=alt.Scale(domain=[0, axis_top(data[value_title], 1.18)])))   # 오른쪽 숫자가 잘리지 않게 여유
+                scale=alt.Scale(domain=[0, domain_max or axis_top(data[value_title], 1.18)])))   # 오른쪽 숫자가 잘리지 않게 여유
     bar = base.mark_bar(color=ACCENT, cornerRadiusEnd=4, cursor='pointer' if kind else 'default').encode(
         tooltip=[label, alt.Tooltip(f'{value_title}:Q', format=fmt)])
     if kind:
@@ -887,6 +939,8 @@ def records_table(df, cols=('날짜', '제목', '배우', '극장', '자리'), n
     show = view[list(cols)].copy()
     if '가격' in show.columns:
         show['가격'] = show['가격'].map(won)
+    if '별점' in show.columns:
+        show['별점'] = show['별점'].map(stars)
     if '배우' in show.columns:   # 대극장처럼 배우가 많으면 칸에는 4명만 — 칸을 누르면 전원이 칩으로 나옴
         show['배우'] = view['배우목록'].map(lambda l: short_cast(l, 4))
     kwargs =dict(hide_index=True, column_config={'날짜': st.column_config.DateColumn('날짜', format='YYYY-MM-DD')})
@@ -994,9 +1048,14 @@ def clear_due(row, title, date):
 # 페이지: 홈 (+ 볼 예정)
 # ──────────────────────────────────────────────
 def _sec_cb(name):
+    """칸을 접거나 펴면 기억해 둠 → 새로고침하거나 다음에 열어도 그대로 (설정 파일에 저장)"""
     v = st.session_state.get(f"sec_{name}")
     if isinstance(v, bool):
         st.session_state[f"open_{name}"] = v
+        CFG.setdefault('open', {})[name] = v
+        save_settings(CFG)
+        if name in HOME_SECTIONS:                       # 설정 창의 '펼쳐 둘 칸' 체크도 같이
+            st.session_state[f"set_open_{name}"] = v
 
 
 @contextmanager
@@ -1111,6 +1170,7 @@ def ticket_css():
     .tk-cast {{ font-size:0.83rem; color:{INK}; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
     .tk-due {{ font-size:0.76rem; color:{WARN}; font-weight:600; }}
     /* 티켓 아래 작은 인쇄 글씨: 몇 번째 관극인지, 이 작품 몇 회째인지 */
+    .tk-star {{ color:#E0A100; font-weight:600; }}
     .tk-fine {{ display:flex; justify-content:space-between; font-size:0.7rem; color:#A79DA1; letter-spacing:0.03em;
                 margin-top:6px; padding-top:5px; border-top:1px dotted {PERF}; font-variant-numeric:tabular-nums; }}
     .tk-stamp {{ margin-top:5px; font-size:0.66rem; font-weight:700; color:{ACCENT}; letter-spacing:0.05em;
@@ -1185,8 +1245,145 @@ def _fine_html(r, nums):
     total, nth = nums.get(r.행, (None, None))
     if not total:
         return ""
-    return (f"<div class='tk-fine'><span>No.{total}</span>"
+    rate = getattr(r, '별점', None)
+    star = f"<span class='tk-star'>★ {float(rate):g}</span>" if rate is not None and not pd.isna(rate) else ""
+    return (f"<div class='tk-fine'><span>No.{total}</span>{star}"
             f"<span>{'첫 관람' if nth == 1 else f'{nth}회째'}</span></div>")
+
+
+RATE_GOLD, RATE_EMPTY = "#F2B01E", "#DDD7D9"
+
+
+def star_svg(color):
+    """곧은 별 (글꼴의 ★ 는 서체마다 기울거나 휘어 보여서 직접 그림)"""
+    pts = "12,1.8 14.9,8.6 22.2,9.2 16.6,14 18.3,21.2 12,17.4 5.7,21.2 7.4,14 1.8,9.2 9.1,8.6"
+    return ("data:image/svg+xml," + f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>"
+            f"<polygon points='{pts}' fill='{color}' stroke='{color}' stroke-width='1.2' stroke-linejoin='round'/></svg>"
+            ).replace('#', '%23').replace('<', '%3C').replace('>', '%3E')
+
+
+def _save_review(row, title, date, field, key):
+    """감상을 그 자리에서 저장 (티켓 창)"""
+    v = st.session_state.get(key)
+    try:
+        apply_table_edits([(row, title, date, {field: v})])
+    except PermissionError:
+        st.session_state['review_err'] = "저장하지 못했어요. 엑셀을 닫고 다시 눌러 주세요."
+    except ValueError as e:
+        st.session_state['review_err'] = str(e)
+
+
+def _rate_bridge(bridge):
+    """별을 누르면 JS 가 숨긴 칸에 '위젯키|점수|시각' 을 넣음 → 여기서 값 반영 (자동 저장이면 엑셀까지)"""
+    s = st.session_state
+    raw = str(s.get(bridge) or '')
+    parts = raw.split('|')
+    if len(parts) != 3:
+        return
+    wkey, val = parts[0], parts[1]
+    v = None if val in ('', '0') else parse_rating(val)
+    if s.get(wkey) == v:                          # 같은 점수를 다시 누르면 지움
+        v = None
+    s[wkey] = v
+    if wkey + '_txt' in s:                          # 기록 입력 화면: 옆의 숫자 칸도 같이
+        s[wkey + '_txt'] = '' if v is None else f"{v:g}"
+    target = s.get('_rate_targets', {}).get(wkey)
+    if target:
+        row, title, date = target
+        try:
+            apply_table_edits([(row, title, date, {'별점': v})])
+        except PermissionError:
+            s['review_err'] = "저장하지 못했어요. 엑셀을 닫고 다시 눌러 주세요."
+        except ValueError as e:
+            s['review_err'] = str(e)
+
+
+def rate_bridge(bridge):
+    """그 화면(또는 창)에 하나: 별 위젯이 값을 넘기는 숨긴 칸 + 클릭을 듣는 스크립트(부모 문서에 한 번)"""
+    kit = st.container(key=f"rbw_{bridge}")     # 숨긴 칸·스타일·스크립트를 한데 모아 화면 흐름에서 뺌 (빈 틈이 안 생기게)
+    kit.text_input("rate", key=bridge, on_change=_rate_bridge, args=(bridge,), label_visibility="collapsed")
+    kit.markdown(f"""<style>
+    .st-key-rbw_{bridge} {{ position:fixed !important; top:0; left:0; width:1px !important; height:1px; overflow:hidden;
+        opacity:0; pointer-events:none; }}
+    .rate-w {{ display:inline-flex; gap:2px; cursor:pointer; user-select:none; vertical-align:middle; }}
+    .rate-w .rs {{ position:relative; width:1.35em; height:1.35em; font-size:1.25rem; line-height:1.35em; }}
+    .rate-w .rs::before {{ content:""; position:absolute; inset:0; background:url("{star_svg(RATE_EMPTY)}") center/86% no-repeat; }}
+    .rate-w .rs i {{ position:absolute; top:0; left:0; bottom:0; overflow:hidden; width:0; }}
+    .rate-w .rs i::before {{ content:""; position:absolute; left:0; top:0; width:1.35em; height:1.35em;
+        background:url("{star_svg(RATE_GOLD)}") center/86% no-repeat; }}
+    .rate-w .rs b {{ position:absolute; top:0; bottom:0; width:50%; z-index:2; }}
+    .rate-w .rs b.l {{ left:0; }} .rate-w .rs b.r {{ right:0; }}
+    .rate-w .rv {{ font-size:0.82rem; color:#8A7F83; margin-left:6px; align-self:center; min-width:2em; }}
+    </style>""", unsafe_allow_html=True)
+    with kit:
+        _rate_js(bridge)
+
+
+def _rate_js(bridge):
+    run_js('''<script>
+    const D = window.parent.document;
+    if (!D.getElementById('rate-js')) {
+      const sc = D.createElement('script');
+      sc.id = 'rate-js';
+      sc.textContent = `
+      const paint = (w, v) => {
+        w.querySelectorAll('.rs').forEach((s, i) => {
+          const f = Math.max(0, Math.min(1, v - i));
+          s.querySelector('i').style.width = (f * 100) + '%';
+        });
+        const lab = w.querySelector('.rv');
+        if (lab) lab.textContent = v ? (+v).toString() : '';
+      };
+      document.addEventListener('mouseover', e => {
+        const b = e.target.closest('.rate-w .rs b'); if (!b) return;
+        paint(b.closest('.rate-w'), +b.dataset.v);
+      });
+      document.addEventListener('mouseout', e => {
+        const w = e.target.closest('.rate-w');
+        if (w && !w.contains(e.relatedTarget)) paint(w, +w.dataset.v || 0);
+      });
+      document.addEventListener('click', e => {
+        const b = e.target.closest('.rate-w .rs b'); if (!b) return;
+        const w = b.closest('.rate-w');
+        const root = w.closest('[role="dialog"]') || document;
+        const inp = root.querySelector('.st-key-' + w.dataset.bridge + ' input');
+        if (!inp) return;
+        const se = document.scrollingElement, keep = se.scrollTop;
+        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        inp.focus({ preventScroll: true });
+        set.call(inp, w.dataset.key + '|' + b.dataset.v + '|' + Date.now());
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+        inp.blur();
+        se.scrollTop = keep;
+        w.dataset.v = b.dataset.v; paint(w, +b.dataset.v);
+      });`;
+      D.head.appendChild(sc);
+    }
+    </script>''', f"rate_js_{bridge}")
+
+
+def star_input(r, key, autosave=True, bridge="rate_bridge"):
+    """반 개 단위 노란 별 다섯 개 (왼쪽 절반 = .5). autosave 면 누르는 즉시 엑셀에 저장. 값은 session_state[위젯키]"""
+    s = st.session_state
+    k = f"{key}_{r.행}"
+    rate = getattr(r, '별점', None)
+    if k not in s:
+        s[k] = None if rate is None or pd.isna(rate) else float(rate)
+    if autosave:
+        s.setdefault('_rate_targets', {})[k] = (int(r.행), r.제목, r.날짜)
+    v = s.get(k) or 0
+    cells = "".join(f"<span class='rs'><i style='width:{max(0, min(1, v - i)) * 100:.0f}%'></i>"
+                    f"<b class='l' data-v='{i + 0.5:g}'></b><b class='r' data-v='{i + 1}'></b></span>" for i in range(5))
+    st.markdown(f"<span class='rate-w' data-key='{k}' data-bridge='{bridge}' data-v='{v:g}'>"
+                f"{cells}<span class='rv'>{f'{v:g}' if v else ''}</span></span>", unsafe_allow_html=True)
+    return k
+
+
+def can_review(r):
+    """별점을 남길 수 있는 공연: 이미 봤고(오늘 포함), 못 봄·미정이 아님"""
+    return (r.날짜 is not None and r.날짜 <= datetime.date.today() and not bool(r.미관람)
+            and not bool(getattr(r, '미정', False)))
 
 
 def _due_html(r):
@@ -1226,6 +1423,18 @@ def hero_ticket(r, nums, popup=False):
             if r.배우목록:
                 with st.container(key="tkboard"):
                     chips(r.배우목록, 'actor', "hero_c")
+            if popup and can_review(r):                  # 본 공연: 티켓 안에서 바로 별점과 한 줄 감상
+                with st.container(key="tkd_review"):
+                    s1, s2 = st.columns([1.35, 2], vertical_alignment="center")
+                    with s1:
+                        rate_bridge("rate_bridge_dlg")
+                        star_input(r, "tkd_star", bridge="rate_bridge_dlg")
+                    rk = f"tkd_rev_{r.행}"
+                    st.session_state.setdefault(rk, r.감상 or '')
+                    s2.text_input("한 줄 감상", key=rk, placeholder="한 줄 감상 (엔터로 저장)", label_visibility="collapsed",
+                                  max_chars=120, on_change=_save_review, args=(int(r.행), r.제목, r.날짜, '감상', rk))
+            elif getattr(r, '감상', ''):
+                st.markdown(f"<div class='tk-note'>“{html.escape(r.감상)}”</div>", unsafe_allow_html=True)
             notes = [html.escape(x) for x in (f"이벤트 {r.이벤트}" if r.이벤트 else '', r.메모) if x]
             st.markdown(_due_html(r) + "".join(f"<div class='tk-note'>{x}</div>" for x in notes)
                         + _fine_html(r, nums), unsafe_allow_html=True)
@@ -1309,10 +1518,9 @@ def timeline(df, nums):
     st.markdown(f"""<style>
     .st-key-tl_band {{ background:#FAF7F8; border-radius:16px; padding:20px 20px 10px; --tk-bg:#FAF7F8; margin-bottom:8px; }}
     .st-key-tl_row {{ flex-wrap:nowrap !important; overflow-x:auto; align-items:flex-start;
-        padding:10px 4px 12px; gap:12px; scrollbar-width:thin; }}
+        padding:10px 4px 12px; gap:12px; scrollbar-width:thin; scrollbar-color:transparent transparent; }}
+    .st-key-tl_band:hover .st-key-tl_row {{ scrollbar-color:#D9D3D5 transparent; }}   /* 스크롤 막대는 올렸을 때만 */
     .st-key-tl_row > div {{ flex:0 0 auto !important; }}
-    .st-key-tl_row::-webkit-scrollbar {{ height:6px; }}
-    .st-key-tl_row::-webkit-scrollbar-thumb {{ background:#E6DFE2; border-radius:3px; }}
     .tl-now {{ width:2px; align-self:stretch; background:{ACCENT}; position:relative; margin:0 2px; min-height:110px; }}
     .tl-now span {{ position:absolute; top:-12px; left:50%; transform:translateX(-50%); font-size:0.7rem; font-weight:600;
                     color:{ACCENT}; background:#FAF7F8; padding:0 4px; white-space:nowrap; }}
@@ -1642,7 +1850,7 @@ def recap_data(past, df, year):
         return None
     before = past[past['연도'] < year]
     n = len(seen)
-    d = {'year': year, 'n': n, 'titles': seen['제목'].nunique(), 'first': seen.iloc[0], 'last': seen.iloc[-1],
+    d = {'year': year, 'n': n, 'seen': seen, 'titles': seen['제목'].nunique(), 'first': seen.iloc[0], 'last': seen.iloc[-1],
          'theaters': seen.loc[seen['극장명'] != '', '극장명'].nunique(),
          'spend': money(df[df['연도'] == year])[0],
          'ahead': int(((df['연도'] == year) & (df['날짜'] > today)).sum()) if len(df) else 0}
@@ -1658,6 +1866,19 @@ def recap_data(past, df, year):
     if top:
         awards.append(('올해의 배우상', top[0][0], f"{top[0][1]}번 만난 배우",
                        f"2위 {top[1][0]} {top[1][1]}번" if len(top) > 1 else ''))
+    rated = seen[seen['별점'].notna()]                    # 별점을 남겼으면 '별점상'
+    if len(rated):
+        by_t = rated.groupby('제목')['별점'].agg(['mean', 'count'])
+        by_t = by_t[by_t['count'] >= 2].sort_values(['mean', 'count'], ascending=False)
+        if len(by_t):
+            t = by_t.index[0]
+            best = rated[rated['제목'] == t].sort_values(['별점', '날짜'], ascending=False).iloc[0]
+            awards.append(('별점상', t, f"평균 ★{by_t.iloc[0]['mean']:.1f}, {int(by_t.iloc[0]['count'])}회",
+                           f"“{best['감상'][:28]}”" if best['감상'] else f"최고의 회차 {best['날짜'].month}월 {best['날짜'].day}일"))
+        else:
+            best = rated.sort_values(['별점', '날짜'], ascending=False).iloc[0]
+            awards.append(('최고의 하루', best['제목'], f"{best['날짜'].month}월 {best['날짜'].day}일 {stars(best['별점'])}",
+                           f"“{best['감상'][:28]}”" if best['감상'] else ''))
     nt = new.most_common(1)
     if nt and nt[0][1] >= 2:
         awards.append(('신인상', nt[0][0], f"올해 처음 만나 벌써 {nt[0][1]}번", f"올해 처음 본 배우는 {len(new)}명"))
@@ -1874,8 +2095,12 @@ def recap_html(d):
     if d['gap']:
         g, a, b = d['gap']
         small.append(("가장 길게 쉰 날", f"{g}<small>일</small>", f"{a.month}월 {a.day}일부터 {b.month}월 {b.day}일까지"))
+    rr = rated_rows(d['seen'])
+    if len(rr) >= 3:
+        small.insert(0, ("평균 별점", f"{rr['별점'].mean():.1f}<small>점</small>",
+                         f"별점 남긴 {len(rr)}회 중 5점이 {int((rr['별점'] >= 5).sum())}번"))
     tiles += [f"<div class='rc-sm'><div class='rc-k'>{k}</div><div class='{'rc-n' if '<small>' in v else 'rc-t'} hd'>{v}</div>"
-              f"<div class='rc-d'>{e(t)}</div></div>" for k, v, t in small[:4]]
+              f"<div class='rc-d'>{e(t)}</div></div>" for k, v, t in small[:5]]
     out.append("<section class='rc-sec'><div class='rc-sh'><h2 class='hd'>몰랐던 내 취향</h2>"
                f"<span>날짜, 공연 시간, 자리로 본 {year}년</span></div><div class='rc-grid4'>" + "".join(tiles) + "</div></section>")
 
@@ -2004,6 +2229,34 @@ def recap_banner(past):
             c3.button("×", key="recap_x", type="tertiary", help="이번 달에는 그만 보기", on_click=_recap_cb, args=('hide',))
 
 
+def home_rate():
+    """최근 3주 안에 본 공연 중 별점이 없는 것: 별을 누르면 바로 저장"""
+    df = PLANS.get('seen')
+    if df is None or df.empty:
+        return
+    today = datetime.date.today()
+    todo = df[(df['날짜'] <= today) & (df['날짜'] >= today - datetime.timedelta(days=21))
+              & ~df['미관람'].astype(bool) & df['별점'].isna()].sort_values('날짜', ascending=False)
+    if todo.empty:
+        return
+    if err := st.session_state.pop('review_err', None):
+        st.error(err)
+    with section(f"별점을 기다리는 공연 {len(todo)}", "rate") as opened:
+        if not opened:
+            return
+        rate_bridge("rate_bridge")
+        n_show = int(CFG.get('rate_n', 8)) or len(todo)
+        cols = st.columns(2)
+        for i, r in enumerate(todo.head(n_show).itertuples()):
+            with cols[i % 2]:
+                a, b = st.columns([3, 2], vertical_alignment="center")
+                a.markdown(f"**{r.날짜:%m.%d}** ({WEEKDAYS[r.날짜.weekday()]}) {html.escape(r.제목)}"
+                           + (f" <span style='color:{SUB}'>{html.escape(short_cast(r.배우목록, 2))}</span>" if r.배우목록 else ""),
+                           unsafe_allow_html=True)
+                with b:
+                    star_input(r, "home_star")
+
+
 def home_undecided():
     """아직 표를 안 잡은 공연: 날짜 있는 것(지난 날짜 빼고)은 날짜순, 날짜도 미정인 것은 아래에"""
     today = datetime.date.today()
@@ -2012,7 +2265,7 @@ def home_undecided():
     n = (len(dated) if dated is not None else 0) + (len(wish) if wish is not None else 0)
     if not n:
         return
-    with section(f"아직 표 없는 공연 {n}", "undecided") as opened:
+    with section(f"미정 공연 {n}", "undecided") as opened:
         if not opened:
             return
         rows = ([(f"{r.날짜:%m.%d} ({WEEKDAYS[r.날짜.weekday()]})" + (f" {r.시간}" if r.시간 else ""), r)
@@ -2040,6 +2293,7 @@ def page_home(past, df):
         home_stats(past, df)
         {'회전문': home_revolving, '잔디': home_grass}.get(layout, home_timeline)(past, df, up, nums)
         st.markdown("<div style='height:18px'></div>", unsafe_allow_html=True)
+        home_rate()
         home_undecided()
 
         with section("연도별 관람과 최근 관람", "years", default=False) as opened:
@@ -2091,6 +2345,13 @@ def ticket_dialog(row, df, nonce=0):
         st.caption("기록을 찾지 못했어요. 엑셀이 바뀌었으면 새로고침해 주세요.")
         return
     r = next(hit.itertuples())
+    try:                                              # 창 안에서 별점·감상을 바꾸면 바로 보이게 (엑셀에서 다시 읽음)
+        fresh, _, _ = load_data(EXCEL_PATH, os.path.getmtime(EXCEL_PATH))
+        f = fresh[fresh['행'] == row]
+        if len(f):
+            r = r._replace(별점=f['별점'].iloc[0], 감상=f['감상'].iloc[0])
+    except (OSError, AttributeError, ValueError):
+        pass
     ticket_css()
     st.markdown("""<style>
     /* Streamlit 창은 긴 내용을 위해 위쪽에 붙어 뜸 → 티켓 창만 화면 가운데로 */
@@ -2114,6 +2375,10 @@ def ticket_dialog(row, df, nonce=0):
     .st-key-tkdlg .st-key-tkboard { box-sizing:border-box !important; max-width:100% !important; }
     .st-key-tkdlg .st-key-tktitle_hero { padding-right:40px; }
     .st-key-tkd_x { position:absolute !important; top:12px; right:12px; width:auto !important; z-index:3; }
+    /* 별점 줄은 티켓 절취부 규칙(첫 칸 고정 폭, 점선)을 받지 않게 */
+    .st-key-tkd_review [data-testid="stColumn"]:first-child { flex:0 0 auto !important; width:auto !important;
+        min-width:0 !important; border-right:0 !important; }
+    .st-key-tkd_review [data-testid="stColumn"]:last-child { padding-left:12px !important; }
     .st-key-tkd_x button { min-height:0; padding:4px; }
     .st-key-tkd_x button svg, .st-key-tkd_x button span { color:#A79DA1 !important; }
     .st-key-tkd_x button:hover span { color:#2A2830 !important; }
@@ -2264,7 +2529,7 @@ def page_calendar(past, df):
             if month_df.empty:
                 st.caption("이 달에는 기록이 없어요.")
             else:
-                records_table(with_status(month_df), cols=('상태', '날짜', '제목', '배우', '극장', '자리', '할인', '가격'),
+                records_table(with_status(month_df), cols=('상태', '날짜', '제목', '배우', '극장', '자리', '별점', '할인', '가격'),
                               newest_first=False, key=f"cal_tbl_{y}_{m}")
 
     hide = hide_money()
@@ -2276,8 +2541,10 @@ def page_calendar(past, df):
                 sub = year_df[year_df['월'] == mm]
                 t, n, a, f, _ = money(sub)
                 seen = int(((sub['날짜'] <= today) & ~sub['미관람'].astype(bool)).sum())
+                rr = rated_rows(sub)
                 rows.append({'월': f"{mm}월", '관람': seen, '예정': int((sub['날짜'] > today).sum()),
-                             '지출': t, '회당 평균': a or 0, '나눔·초대': f})
+                             '지출': t, '회당 평균': a or 0, '나눔·초대': f,
+                             '평균 별점': f"{rr['별점'].mean():.1f}" if len(rr) else ''})
             settle = pd.DataFrame(rows)
             order = [f"{i}월" for i in range(1, 13)]
             chart_data = settle.assign(연월=[(y, i) for i in range(1, 13)])
@@ -2295,7 +2562,9 @@ def page_calendar(past, df):
                     show[col] = show[col].map(lambda v: won(v) if v else '')
                 total_row = pd.DataFrame([{'월': '합계', '관람': settle['관람'].sum(), '예정': settle['예정'].sum(),
                                            '지출': won(settle['지출'].sum()), '회당 평균': '',
-                                           '나눔·초대': settle['나눔·초대'].sum()}])
+                                           '나눔·초대': settle['나눔·초대'].sum(),
+                                           '평균 별점': (f"{rated_rows(year_df)['별점'].mean():.1f}"
+                                                     if len(rated_rows(year_df)) else '')}])
                 table = pd.concat([show, total_row])
                 if hide:
                     table = table.drop(columns=['지출', '회당 평균'])
@@ -2333,15 +2602,79 @@ def revisit_table(sub_all, past_scope, key):
     stretch(st.dataframe, view, hide_index=True, column_config=cfg, key=key, on_select=cb, selection_mode='single-cell')
 
 
+STAT_SCOPES = ["본 공연", "+ 예매한 공연", "+ 미정까지"]
+SCOPE = {'i': 0}                    # 지금 화면(통계·탐색)이 어디까지 세는지
+SCOPE_HELP = ("예매한 공연: 앞으로 볼 공연까지 다 봤다고 치고 세요. "
+              "미정까지: 아직 표 없는 공연까지 다 본다면의 숫자예요. 통계와 탐색이 같은 설정을 써요.")
+
+
+def scope_now(key):
+    """화면을 그리기 전에 범위 읽기 (통계와 탐색이 같은 값을 이어 씀)"""
+    s = st.session_state
+    if s.get(key) not in STAT_SCOPES:
+        s[key] = s.get('scope_keep', STAT_SCOPES[0])
+    SCOPE['i'] = STAT_SCOPES.index(s[key])
+    return SCOPE['i']
+
+
+def _scope_keep(key):
+    st.session_state['scope_keep'] = st.session_state.get(key) or STAT_SCOPES[0]
+
+
+def scope_control(key):
+    st.segmented_control("어디까지 셀까요", STAT_SCOPES, key=key, on_change=_scope_keep, args=(key,), help=SCOPE_HELP)
+
+
+def scoped(past, df, scope, keep_und):
+    """범위만큼 '본 공연'에 더함. _kind: seen / ahead(예매) / und(미정).
+    keep_und: 미정 표시를 남김(탐색: 표에 '미정'으로, 지출에는 안 넣음) / 지움(통계: 예상 가격도 지출에)"""
+    today = datetime.date.today()
+    past = past.assign(_kind='seen')
+    if scope >= 1:
+        ahead = df[(df['날짜'] > today) & ~df['미관람'].astype(bool)].assign(_kind='ahead')
+        past = pd.concat([past, ahead])
+    plans = PLANS['dated']
+    if scope == 2 and plans is not None and len(plans):
+        pc = plans.assign(_kind='und') if keep_und else plans.assign(미정=False, _kind='und')
+        past, df = pd.concat([past, pc]), pd.concat([df, pc])
+    if scope:
+        past = past.sort_values(['날짜', '행'], kind='stable')
+        df = df.sort_values(['날짜', '행'], kind='stable')
+    return past, df
+
+
+def scope_info(n_ahead, n_und, n_wish):
+    st.info(f"앞으로 볼 공연 {n_ahead}회" + (f", 미정 {n_und}회" if SCOPE['i'] == 2 else "")
+            + "를 다 봤다고 치고 센 숫자예요." + (f" 날짜 미정 {n_wish}건은 날짜를 몰라서 뺐어요."
+                                                if SCOPE['i'] == 2 and n_wish else ""), icon=":material/visibility:")
+
+
+def visits_metric(col, sub, note=None):
+    if SCOPE['i']:
+        k = int((sub['_kind'] == 'seen').sum()) if '_kind' in sub else len(sub)
+        col.metric("관람 횟수 (다 본다면)", f"{len(sub)}회", f"실제로 본 공연 {k}회" + (f", {note}" if note else ""),
+                   delta_color="off")
+    else:
+        col.metric("관람 횟수", f"{len(sub)}회", note or None, delta_color="off")
+
+
 def page_stats(past, df):
     st.title("통계")
     today = datetime.date.today()
+    s = st.session_state
+    # 범위: 본 공연만 / 앞으로 볼 예매분까지 / 아직 표 없는 미정까지 '다 본다면'
+    scope = scope_now('stat_scope')
+    wish = PLANS['wish']
+    past, df = scoped(past, df, scope, keep_und=False)    # 통계는 미정의 예상 가격도 지출에
     years = sorted(set(past['연도']) | set(df['연도']), reverse=True)
     options = ["전체"] + years
-    s = st.session_state
     if s.get('stat_year') not in options:
         s.stat_year = years[0] if today.year not in years else today.year
-    year = st.segmented_control("연도", options, key="stat_year", format_func=lambda v: v if v == "전체" else f"{v}년")
+    yc_, sc_ = st.columns([3, 2], vertical_alignment="bottom")
+    with yc_:
+        year = st.segmented_control("연도", options, key="stat_year", format_func=lambda v: v if v == "전체" else f"{v}년")
+    with sc_:
+        scope_control('stat_scope')
     if year is None:          # 선택된 버튼을 다시 눌러 해제한 경우
         year = "전체"
     if year == "전체":
@@ -2354,9 +2687,15 @@ def page_stats(past, df):
 
     hide = hide_money()
     n_free = money(sub_all)[3]
+    kinds = Counter(sub['_kind'])
+    if scope:
+        scope_info(kinds['ahead'], kinds['und'], len(wish) if wish is not None else 0)
     c = st.columns(5 if hide and n_free else 4)     # 지출을 가리면 나눔·초대를 같은 줄 끝에
-    c[0].metric("관람", f"{len(sub)}회", f"예정 {int((sub_all['날짜'] > today).sum())}회"
-                if (sub_all['날짜'] > today).any() else None, delta_color="off")
+    if scope:
+        c[0].metric("관람 (다 본다면)", f"{len(sub)}회", f"실제로 본 공연 {kinds['seen']}회", delta_color="off")
+    else:
+        c[0].metric("관람", f"{len(sub)}회", f"예정 {int((sub_all['날짜'] > today).sum())}회"
+                    if (sub_all['날짜'] > today).any() else None, delta_color="off")
     c[1].metric("작품", f"{sub['제목'].nunique()}편")
     c[2].metric("극장", f"{sub.loc[sub['극장명'] != '', '극장명'].nunique()}곳")
     c[3].metric("처음 본 배우" if year != "전체" else "만난 배우", f"{len(new_actors) if year != '전체' else len(actors)}명")
@@ -2394,6 +2733,8 @@ def page_stats(past, df):
                         ms = [(f"{m}월", money(sub_all[sub_all['월'] == m])[0]) for m in range(1, 13)]
                         vbar(pd.DataFrame(ms, columns=['월', '지출']), '월', y='지출', order=order, fmt=',.0f',
                              kind='month_of_year', key=f"stat_mw_{year}", color=tint(ACCENT, 0.4))
+
+    rating_section(sub, year, f"st_rate_{year}")
 
     with section("회전문 랭킹", "st_revisit") as opened:
         if opened:
@@ -2605,13 +2946,123 @@ def season_panel(df, title):
             _season_write(sheet_reset_split, title)
 
 
+def rated_rows(sub):
+    return sub[sub['별점'].notna()] if '별점' in sub and len(sub) else sub.iloc[0:0]
+
+
+def rating_line(sub):
+    """'평균 별점 4.3 (8회), 최고의 회차 …' 한 줄 (작품·배우·극장 화면)"""
+    rated = rated_rows(sub[sub['_kind'] == 'seen'] if '_kind' in sub else sub)
+    if rated.empty:
+        return
+    best = rated.sort_values(['별점', '날짜'], ascending=[False, False]).iloc[0]
+    st.markdown(f"<div style='margin:-6px 0 14px;color:{SUB};font-size:0.9rem'>평균 별점 "
+                f"<b style='color:#C98A00'>{rated['별점'].mean():.1f}</b> ({len(rated)}회), 최고의 회차 "
+                f"{best['날짜']:%Y.%m.%d} {html.escape(best['제목'])} {stars(best['별점'])}"
+                + (f" “{html.escape(best['감상'])}”" if best['감상'] else "") + "</div>", unsafe_allow_html=True)
+
+
+def avg_rating_by(rated, key_fn, min_n):
+    """[(이름, 평균)] 평균 높은 순 (min_n 번 이상 별점을 준 것만)"""
+    acc = defaultdict(list)
+    for r in rated.itertuples():
+        for k in key_fn(r):
+            acc[k].append(float(r.별점))
+    out = [(k, round(sum(v) / len(v), 2)) for k, v in acc.items() if len(v) >= min_n]
+    return sorted(out, key=lambda x: (-x[1], x[0]))
+
+
+def rating_section(sub, year, key):
+    """통계의 '별점' 칸: 평균·분포·별점 높은 작품/배우/극장"""
+    rated = rated_rows(sub)
+    with section("별점", "st_rating", default=False) as opened:
+        if not opened:
+            return
+        if rated.empty:
+            st.caption("아직 별점을 남긴 공연이 없어요. 홈의 '별점을 기다리는 공연'이나 달력의 티켓에서 별을 눌러 보세요.")
+            return
+        avg = rated['별점'].mean()
+        best = rated.sort_values(['별점', '날짜'], ascending=[False, False]).iloc[0]
+        c = st.columns(4)
+        c[0].metric("평균 별점", f"{avg:.1f}", f"{len(sub)}회 중 {len(rated)}회 남김", delta_color="off")
+        c[1].metric("5점 준 공연", f"{int((rated['별점'] >= 5).sum())}회")
+        c[2].metric("가장 많이 준 점수", f"{rated['별점'].round(1).mode().iloc[0]:g}점")
+        with c[3]:
+            st.caption("최고의 회차")
+            link(f"**{best['제목']}** {best['날짜']:%m.%d} {stars(best['별점'])}", 'record', int(best['행']), f"{key}_best",
+                 help_text=best['감상'] or None)
+        a, b = st.columns(2)
+        with a:
+            st.markdown("**별점 분포**")
+            steps = [x / 2 for x in range(1, 11)]
+            cnt = Counter(round(float(v) * 2) / 2 for v in rated['별점'])
+            vbar(pd.DataFrame([(f"{x:g}", cnt.get(x, 0)) for x in steps], columns=['별점', '횟수']), '별점',
+                 order=[f"{x:g}" for x in steps], height=230, key=f"{key}_dist")
+            if year == "전체" and rated['연도'].nunique() > 1:
+                st.markdown("**연도별 평균 별점**")
+                ys = rated.groupby('연도')['별점'].mean().round(2)
+                vbar(pd.DataFrame({'연도': ys.index, '평균': ys.values}), '연도', y='평균', fmt='.1f', height=200,
+                     key=f"{key}_years")
+        with b:
+            top_n = CFG.get('top_n', 10)
+            st.markdown("**별점 높은 작품** (2회 이상)")
+            hbar(avg_rating_by(rated, lambda r: [r.제목], 2), '작품', top=top_n, kind='title', key=f"{key}_t",
+                 value_title='평균', fmt='.1f', domain_max=5.6)
+            st.markdown("**별점 높은 배우** (3회 이상)")
+            hbar(avg_rating_by(rated, lambda r: r.배우목록, 3), '배우', top=top_n, kind='actor', key=f"{key}_a",
+                 value_title='평균', fmt='.1f', domain_max=5.6)
+            th = avg_rating_by(rated[rated['극장명'] != ''], lambda r: [r.극장명], 3)
+            if th:
+                st.markdown("**별점 높은 극장** (3회 이상)")
+                hbar(th, '극장', top=top_n, kind='theater', key=f"{key}_th", value_title='평균', fmt='.1f', domain_max=5.6)
+
+
+def plans_where(fn):
+    """미정 기록 중 조건에 맞는 것: (날짜 있는 것, 날짜도 미정인 것)"""
+    out = []
+    for key in ('dated', 'wish'):
+        p = PLANS[key]
+        if key == 'dated' and SCOPE['i'] == 2:            # '+ 미정까지'면 이미 기록에 섞여 있음
+            out.append(None)
+            continue
+        out.append(p[p.apply(fn, axis=1)] if p is not None and len(p) else None)
+    return out
+
+
+def with_plans(table_df, plans):
+    """기록 표에 미정(날짜 있는 것)을 같이: 상태 칸에 '미정'"""
+    if plans is None or plans.empty:
+        return with_status(table_df)
+    return with_status(pd.concat([table_df, plans]).sort_values(['날짜', '행'], kind='stable'))
+
+
+def wish_links(wish, key):
+    """날짜도 미정인 기록: 한 줄 안내 + 누르면 고치기"""
+    if wish is None or wish.empty:
+        return
+    st.caption(f"날짜 미정 {len(wish)}건")
+    for r in wish.itertuples():
+        link(f"**{r.제목}**" + (f"  {r.극장}" if r.극장 else "") + (f"  {r.메모}" if r.메모 else ""), 'record', int(r.행),
+             f"{key}_{r.행}")
+
+
 def view_musical(past, df):
-    titles = list(dict.fromkeys([t for t, _ in Counter(past['제목']).most_common()] + list(df['제목'])))
+    plan_titles = [t for k in ('dated', 'wish') if PLANS[k] is not None for t in PLANS[k]['제목']]
+    titles = list(dict.fromkeys([t for t, _ in Counter(past['제목']).most_common()] + list(df['제목']) + plan_titles))
     title = pick("작품", titles, key="pick_title")
     if not title:
         hbar(Counter(past['제목']), '작품', top=25, kind='title', key='ex_titles')
         return
     sub, sub_all = past[past['제목'] == title], df[df['제목'] == title]
+    pick_s = "전체"
+    if sub_all.empty:                                      # 미정으로만 적어 둔 작품
+        und, und_wish = plans_where(lambda r: r['제목'] == title)
+        st.info("아직 보거나 예매한 기록이 없는 작품이에요. 미정으로 적어 둔 기록만 있어요.")
+        if und is not None and len(und):
+            records_table(with_status(und), cols=('상태', '날짜', '극장', '배우', '메모'), newest_first=False,
+                          key=f"m_tbl_und_{abs(hash(title)) % 10 ** 8}")
+        wish_links(und_wish, f"m_wish_{abs(hash(title)) % 10 ** 8}")
+        return
     seasons = list(dict.fromkeys(sub_all.sort_values('날짜')['시즌']))
     if len(seasons) > 1:                                   # 시즌이 여럿이면 골라 보기 (기본: 전체)
         counts = Counter(sub['시즌'])
@@ -2621,15 +3072,23 @@ def view_musical(past, df):
             sub, sub_all = sub[sub['시즌'] == pick_s], sub_all[sub_all['시즌'] == pick_s]
     c = st.columns(4)
     n_free = int((sub['가격'] == 0).sum())                          # 본 공연 중 가격 0원 = 나눔·초대
-    n_plan = int((sub_all['날짜'] > datetime.date.today()).sum())
-    note = ", ".join(x for x in (f"나눔·초대 {n_free}회" if n_free else "", f"예정 {n_plan}회" if n_plan else "") if x)
-    c[0].metric("관람 횟수", f"{len(sub)}회", note or None, delta_color="off")
-    if len(sub):
-        c[1].metric("첫 관람", f"{sub['날짜'].iloc[0]:%Y.%m.%d}")
-        c[2].metric("마지막 관람", f"{sub['날짜'].iloc[-1]:%Y.%m.%d}")
+    is_und = sub_all['미정'].astype(bool)
+    n_plan = int(((sub_all['날짜'] > datetime.date.today()) & ~is_und).sum())
+    und, und_wish = plans_where(lambda r: r['제목'] == title)
+    if pick_s != "전체" and und is not None:
+        und = und[und['시즌'] == pick_s]
+    n_und = int(is_und.sum()) + (0 if und is None else len(und)) + (0 if und_wish is None else len(und_wish))
+    note = ", ".join(x for x in (f"나눔·초대 {n_free}회" if n_free else "", f"예정 {n_plan}회" if n_plan else "",
+                                 f"미정 {n_und}회" if n_und else "") if x)
+    visits_metric(c[0], sub, note)
+    real = sub[sub['_kind'] == 'seen'] if '_kind' in sub else sub      # 첫·마지막은 실제로 본 공연으로
+    if len(real):
+        c[1].metric("첫 관람", f"{real['날짜'].iloc[0]:%Y.%m.%d}")
+        c[2].metric("마지막 관람", f"{real['날짜'].iloc[-1]:%Y.%m.%d}")
     total, n, avg, n_free, _ = money(sub_all)
     if n and not hide_money():
         c[3].metric("쓴 금액", won(total), f"회당 {won(avg)}" if avg else None, delta_color="off")
+    rating_line(real)
 
     with section("시즌과 배역", "m_season", default=False) as opened:
         if opened:
@@ -2654,6 +3113,11 @@ def view_musical(past, df):
         with section("배우별", "m_actors") as opened:
             if opened:
                 hbar(actor_counter(sub), '배우', top=30, kind='actor', key=f"m_act_{title}")
+                by_actor = avg_rating_by(rated_rows(sub), lambda r: r.배우목록, 2)
+                if by_actor:
+                    st.markdown("**이 작품에서 별점이 높았던 배우** (2회 이상)")
+                    hbar(by_actor, '배우', top=15, kind='actor', key=f"m_act_r_{title}", value_title='평균', fmt='.1f',
+                         domain_max=5.6)
     with b:
         with section("연도별", "m_years") as opened:
             if opened:
@@ -2664,8 +3128,75 @@ def view_musical(past, df):
                 chips([t for t, _ in Counter(sub.loc[sub['극장'] != '', '극장']).most_common()], 'theater', f"m_th_{title}")
     with section("전체 기록", "m_records") as opened:
         if opened:
-            records_table(with_status(sub_all), cols=('상태', '날짜', '배우', '자리', '할인', '가격', '이벤트', '메모', '극장'),
+            records_table(with_plans(sub_all, und), cols=('상태', '날짜', '배우', '자리', '별점', '감상', '할인', '가격', '이벤트', '메모', '극장'),
                           newest_first=False, key=f"m_tbl_{title}")
+            wish_links(und_wish, f"m_wish_{abs(hash(title)) % 10 ** 8}")
+
+
+def actor_rating_section(past, df, actor):
+    """배우 화면의 '별점' 칸: 이 배우가 나온 날 vs 다른 날, 작품별, 궁합 좋은 상대, 배역별"""
+    seen_all = past[past['_kind'] == 'seen'] if '_kind' in past else past
+    rated_all = rated_rows(seen_all)
+    on = lambda l: actor in l
+    mine = rated_all[rated_all['배우목록'].map(on)] if len(rated_all) else rated_all
+    if mine.empty:
+        return
+    akey = abs(hash(actor)) % 10 ** 8
+    with section("별점", "a_rating", default=False) as opened:
+        if not opened:
+            return
+        # 1. 같은 작품 안에서 이 배우가 나온 날과 안 나온 날
+        rows, diffs = [], []
+        for t, g in rated_all[rated_all['제목'].isin(set(mine['제목']))].groupby('제목'):
+            has = g['배우목록'].map(on)
+            yes, no = g.loc[has, '별점'], g.loc[~has, '별점']
+            if len(yes) >= 2 and len(no) >= 2:
+                d = yes.mean() - no.mean()
+                rows.append({'작품': t, '이 배우 회차': f"{yes.mean():.1f} ({len(yes)}회)",
+                             '다른 회차': f"{no.mean():.1f} ({len(no)}회)", '차이': round(d, 1)})
+                diffs.append((d, len(yes) + len(no)))
+        st.markdown("**이 배우가 나온 날 vs 다른 날** (같은 작품에서, 양쪽 다 2회 이상 별점을 남긴 작품만)")
+        if rows:
+            avg_d = sum(d * n for d, n in diffs) / sum(n for _, n in diffs)
+            color = "#2E7D5B" if avg_d > 0.05 else "#B5485D" if avg_d < -0.05 else SUB
+            st.markdown(f"<div style='font-size:1.05rem;margin:2px 0 8px'>이 배우가 나오면 평균 "
+                        f"<b style='color:{color};font-size:1.35rem'>{avg_d:+.1f}점</b></div>", unsafe_allow_html=True)
+            tv = pd.DataFrame(rows).sort_values('차이', ascending=False)
+            tk = f"a_vs_{akey}"
+
+            def _vcb():
+                cells = st.session_state.get(tk, {}).get('selection', {}).get('cells') or []
+                if cells:
+                    go('title', tv.iloc[cells[0][0]]['작품'])
+            stretch(st.dataframe, tv, hide_index=True, key=tk, on_select=_vcb, selection_mode='single-cell',
+                    column_config={'차이': st.column_config.NumberColumn('차이', format='%+.1f')})
+        else:
+            st.caption("같은 작품에서 이 배우가 안 나온 회차와 비교할 만큼 별점이 쌓이지 않았어요.")
+        a, b = st.columns(2)
+        with a:
+            st.markdown("**작품별 평균 별점**")
+            hbar(avg_rating_by(mine, lambda r: [r.제목], 1), '작품', top=15, kind='title', key=f"a_rt_{akey}",
+                 value_title='평균', fmt='.1f', domain_max=5.6)
+        with b:
+            st.markdown("**궁합 좋은 상대 배우** (같은 무대 2회 이상, 별점 순)")
+            hbar(avg_rating_by(mine, lambda r: [x for x in r.배우목록 if x != actor], 2), '배우', top=15, kind='actor',
+                 key=f"a_ra_{akey}", value_title='평균', fmt='.1f', domain_max=5.6)
+        # 4. 배역별 (캐스팅을 등록한 시즌만)
+        acc, memo = defaultdict(list), {}
+        for r in mine.itertuples():
+            k = (r.제목, r.시즌시작)
+            if k not in memo:
+                memo[k] = season_casting(df, *k)
+            role = next((role for role, actors in memo[k] if actor in actors), None)
+            if role:
+                acc[(r.제목, role)].append(float(r.별점))
+        if acc:
+            st.markdown("**배역별 평균 별점** (캐스팅을 등록한 시즌만)")
+            rv = pd.DataFrame([{'작품': t, '배역': role, '평균 별점': round(sum(v) / len(v), 1), '회차': len(v)}
+                               for (t, role), v in acc.items()]).sort_values('평균 별점', ascending=False)
+            stretch(st.dataframe, rv, hide_index=True,
+                    column_config={'평균 별점': st.column_config.NumberColumn('평균 별점', format='%.1f'),
+                                   '회차': st.column_config.NumberColumn('회차', format='%d회')})
 
 
 def view_actor(past, df):
@@ -2679,14 +3210,16 @@ def view_actor(past, df):
     sub, sub_all = past[past['배우목록'].map(has)], df[df['배우목록'].map(has)]
     today = datetime.date.today()
     c = st.columns(4)
-    c[0].metric("관람 횟수", f"{len(sub)}회")
+    visits_metric(c[0], sub)
     c[1].metric("본 작품", f"{sub['제목'].nunique()}편")
+    rating_line(sub)
     total, n, avg, n_free, _ = money(sub_all)
     if n and not hide_money():
         c[2].metric("이 배우 공연에 쓴 돈", won(total), f"가격 기록 {n}회", delta_color="off")
         c[3].metric("회당 평균", won(avg) if avg else "-")
-    if len(sub):
-        first, last = sub.iloc[0], sub.iloc[-1]
+    real = sub[sub['_kind'] == 'seen'] if '_kind' in sub else sub
+    if len(real):
+        first, last = real.iloc[0], real.iloc[-1]
         d = st.columns(4)
         d[0].metric("첫 관람", f"{first['날짜']:%Y.%m.%d}", f"{(today - first['날짜']).days}일 전", delta_color="off")
         with d[1]:
@@ -2696,10 +3229,15 @@ def view_actor(past, df):
         with d[3]:
             st.caption("최근 작품")
             link(f"**{last['제목']}**", 'title', last['제목'], "act_last")
-    up = sub_all[sub_all['날짜'] > today]
-    if len(up):
-        st.info("이 배우가 나오는 볼 예정 공연: " + ", ".join(
-            f"**{r.제목}** {r.날짜:%m/%d} ({dday(r.날짜)})" for r in up.itertuples()))
+    up = sub_all[(sub_all['날짜'] > today) & ~sub_all['미정'].astype(bool)]
+    und, und_wish = plans_where(lambda r: actor in r['배우목록'])
+    und_info = sub_all[sub_all['미정'].astype(bool)] if SCOPE['i'] == 2 else und    # 범위에 섞였으면 거기서
+    und_up = und_info[und_info['날짜'] >= today] if und_info is not None else None
+    parts = [f"**{r.제목}** {r.날짜:%m/%d} ({dday(r.날짜)})" for r in up.itertuples()]
+    parts += [f"**{r.제목}** {r.날짜:%m/%d} (미정)" for r in und_up.itertuples()] if und_up is not None else []
+    parts += [f"**{r.제목}** (날짜 미정)" for r in und_wish.itertuples()] if und_wish is not None else []
+    if parts:
+        st.info("이 배우가 나오는 볼 예정 공연: " + ", ".join(parts))
 
     history = role_history(df, actor)
     if history:
@@ -2714,6 +3252,8 @@ def view_actor(past, df):
                         go('title', hv.iloc[cells[0][0]]['작품'])
                 stretch(st.dataframe, hv, hide_index=True, key=hkey, on_select=_hcb, selection_mode='single-cell',
                         column_config={'횟수': st.column_config.NumberColumn('횟수', format='%d회')})
+
+    actor_rating_section(past, df, actor)
 
     a, b = st.columns(2)
     with a:
@@ -2734,8 +3274,9 @@ def view_actor(past, df):
                 hbar(partners, '배우', top=8, kind='actor', key=f"a_p_{actor}")
     with section("전체 기록", "a_records") as opened:
         if opened:
-            records_table(with_status(sub_all), cols=('상태', '날짜', '제목', '배우', '극장', '자리', '가격', '이벤트'),
+            records_table(with_plans(sub_all, und), cols=('상태', '날짜', '제목', '배우', '극장', '자리', '별점', '가격', '이벤트'),
                           newest_first=False, key=f"a_tbl_{actor}")
+            wish_links(und_wish, f"a_wish_{abs(hash(actor)) % 10 ** 8}")
 
 
 def top_with_ties(counter, n=3):
@@ -2840,9 +3381,13 @@ def view_theater(past, df):
         return
     sub = has[has['극장명'] == theater]
     sub_all = df[df['극장명'] == theater]
+    und, und_wish = plans_where(lambda r: r['극장명'] == theater)
+    n_und = (int(sub_all['미정'].astype(bool).sum()) + (0 if und is None else len(und))
+             + (0 if und_wish is None else len(und_wish)))
     c = st.columns(4)
-    c[0].metric("관람 횟수", f"{len(sub)}회")
+    visits_metric(c[0], sub, f"미정 {n_und}회" if n_und else None)
     c[1].metric("관", f"{sub['관'].nunique()}개")
+    rating_line(sub)
     c[2].metric("본 작품", f"{sub['제목'].nunique()}편")
     total, n, avg, *_ = money(sub_all)
     if n and not hide_money():
@@ -2863,7 +3408,8 @@ def view_theater(past, df):
                         " 앉아 본 자리: " + ", ".join(f"{s}({c})" if c > 1 else s for s, c in seats.most_common())
                         if seats else ""))
             st.markdown("**기록**")
-            records_table(with_status(hsub), cols=('날짜', '제목', '배우', '자리', '가격'), newest_first=False,
+            h_und = und[und['관'] == hall] if und is not None else None
+            records_table(with_plans(hsub, h_und), cols=('상태', '날짜', '제목', '배우', '자리', '가격'), newest_first=False,
                           key=f"th_tbl_{theater}_{hall}")
 
     heading_section_css()
@@ -2889,10 +3435,20 @@ def _explore_cb():
 def page_explore(past, df):
     st.title("탐색")
     st.session_state.setdefault('explore', EXPLORE[0])
-    view = st.segmented_control("보기", EXPLORE, key="explore", label_visibility="collapsed", on_change=_explore_cb)
+    scope = scope_now('ex_scope')
+    a, b = st.columns([3, 2], vertical_alignment="bottom")
+    with a:
+        view = st.segmented_control("보기", EXPLORE, key="explore", on_change=_explore_cb, label_visibility="collapsed")
+    with b:
+        scope_control('ex_scope')
     if view is None:
         view = EXPLORE[0]
     st.session_state['_explore_last'] = view
+    # 탐색은 미정을 표에 '미정'으로 남기고(지출에는 안 넣음), 배역·페어·히트맵·순위에는 범위만큼 같이 셈
+    past, df = scoped(past, df, scope, keep_und=True)
+    if scope:
+        k = Counter(past['_kind'])
+        scope_info(k['ahead'], k['und'], len(PLANS['wish']) if PLANS['wish'] is not None else 0)
     {"작품": view_musical, "배우": view_actor, "극장": view_theater}[view](past, df)
 
 
@@ -3020,13 +3576,30 @@ def record_form(df, rec=None):
     memo = e2.text_input("메모", rec['메모'] if editing else '', key=k + "_memo",
                          placeholder="나눔이면 '나눔 (원가 25,000원)'처럼 쓰면 아낀 금액도 계산돼요")
     due = due_inputs(k, rec['마감'] if editing else '')
+    rating = rec.get('별점') if editing else None
+    rating = None if rating is None or pd.isna(rating) else float(rating)
+    review = rec.get('감상', '') if editing else ''
+    if not undecided and not missed and date is not None and date <= datetime.date.today():
+        r1, r2, r3 = st.columns([1.3, 0.6, 3], vertical_alignment="bottom")
+        holder = SimpleNamespace(행=int(rec['행']) if editing else 0, 별점=rating, 제목=title, 날짜=date)
+        with r1:
+            st.caption("별점")
+            rate_bridge("rate_bridge")
+            wk = star_input(holder, k + "_stars", autosave=False)
+        tk = wk + '_txt'
+        st.session_state.setdefault(tk, '' if st.session_state.get(wk) is None else f"{st.session_state[wk]:g}")
+        r2.text_input("점수", key=tk, placeholder="4.7", help="별 대신 숫자로 적어도 돼요. 0.5~5, 소수 한 자리까지",
+                      on_change=lambda: st.session_state.__setitem__(wk, parse_rating(st.session_state.get(tk))))
+        rating = parse_rating(st.session_state.get(tk))
+        review = r3.text_input("한 줄 감상", review or '', key=k + "_review", max_chars=120,
+                               placeholder="예: 2막 넘버에서 울었다").strip()
 
     if undecided:
         st.info("**미정**으로 적어 둬요. 관람 횟수와 지출에는 넣지 않아요. 표를 잡으면 상태를 '예매·관람'으로 바꿔 주세요.")
     elif date > datetime.date.today():
         st.info(f"미래 날짜라 **예정**으로 보여요 ({dday(date)}). 날짜가 지나면 자동으로 관람 기록이 돼요.")
     extra_fields = dict(discount=discount.strip(), price=parse_price(price_txt), event=event.strip(),
-                        memo=memo.strip(), due=due, time=show_time, resale=resale,
+                        memo=memo.strip(), due=due, time=show_time, resale=resale, rating=rating, review=review,
                         status=UNDECIDED if undecided else MISSED if missed else '')
     when = f"{date:%Y-%m-%d}" if date else "날짜 미정"
 
@@ -3036,7 +3609,9 @@ def record_form(df, rec=None):
             if editing:
                 update_record(int(rec['행']), rec['제목'], rec['날짜'], title.strip(), cast, date, seat.strip(),
                               theater.strip(), **extra_fields)
-                st.session_state['rec_msg'] = f"'{title}' {when} 기록을 수정했어요."
+                msg = f"'{title}' {when} 기록을 수정했어요."
+                if not back_from_edit(int(rec['행']), msg):
+                    st.session_state['rec_msg'] = msg
             else:
                 row = save_record(title.strip(), cast, date, seat.strip(), theater.strip(), **extra_fields)
                 st.session_state['rec_msg'] = f"'{title}' {when} 기록을 저장했어요! (엑셀 {row}행)"
@@ -3061,7 +3636,9 @@ def record_form(df, rec=None):
                     st.session_state.pop('confirm_del', None)
                     st.session_state.pop('edit_row', None)
                     st.session_state.pop('rec_table', None)
-                    st.session_state['rec_msg'] = f"'{rec['제목']}' 기록을 삭제했어요."
+                    msg = f"'{rec['제목']}' 기록을 삭제했어요."
+                    if not back_from_edit(int(rec['행']), msg):
+                        st.session_state['rec_msg'] = msg
                     st.rerun()
                 except PermissionError:
                     st.error("엑셀이 열려 있어서 삭제하지 못했어요. 엑셀을 닫고 다시 눌러 주세요.")
@@ -3116,7 +3693,8 @@ def table_editor(view):
     edit = pd.DataFrame({'날짜': base['날짜'], '시간': base['시간'], '제목': base['제목'], '배우': base['배우'],
                          '자리': base['자리'], '극장': base['극장'], '할인': base['할인'], '가격': base['가격'],
                          '양도 금액': base['양도'], '이벤트': base['이벤트'], '메모': base['메모'],
-                         '관람': pd.Series(status, dtype=object), '입금 마감': base['마감']})
+                         '관람': pd.Series(status, dtype=object), '입금 마감': base['마감'],
+                         '별점': base['별점'], '감상': base['감상']})
     if hide_money():
         edit = edit.drop(columns=['가격', '양도 금액'])
     cfg = {'날짜': st.column_config.DateColumn('날짜', format='YYYY-MM-DD', required=True),
@@ -3127,7 +3705,10 @@ def table_editor(view):
                                                    help="못 본 표를 양도하고 받은 돈. 지출에서 빼요."),
            '관람': st.column_config.SelectboxColumn('관람', options=[MISSED, UNDECIDED],
                                                   help="비우면 예매·관람. 미관람 = 못 봄, 미정 = 아직 표 없음"),
-           '입금 마감': st.column_config.TextColumn('입금 마감', help="예: 2026-12-02 23:59. 입금했으면 지우세요.")}
+           '입금 마감': st.column_config.TextColumn('입금 마감', help="예: 2026-12-02 23:59. 입금했으면 지우세요."),
+           '별점': st.column_config.NumberColumn('별점', min_value=0.5, max_value=5.0, step=0.1, format="%.1f",
+                                                help="0.5~5, 소수 한 자리까지 (예: 4.7)"),
+           '감상': st.column_config.TextColumn('감상', max_chars=120)}
     edited = stretch(st.data_editor, edit, hide_index=True, column_config=cfg, num_rows="fixed", height=560,
                      key=f"rec_editor_{len(edit)}_{int(base['행'].sum()) if len(base) else 0}")
     changes, lines = [], []
@@ -3234,9 +3815,16 @@ def page_records(past, df):
         if rec is not None:
             h1, h2 = st.columns([4, 1])
             h1.subheader(f"기록 수정: {rec['날짜'] or '날짜 미정'} {rec['제목']}")
+            rt = s.get('return_to')
+            if rt and rt.get('row') == int(rec['행']):
+                if h2.button(f"{rt['page']}(으)로 돌아가기", icon=":material/arrow_back:", type="tertiary", key="to_back"):
+                    s.pop('edit_row', None)
+                    back_from_edit(int(rec['행']))
+                    st.rerun()
             if h2.button("＋ 새 기록 쓰기", key="to_new"):
                 s.pop('edit_row', None)
                 s.pop('rec_table', None)
+                s.pop('return_to', None)
                 st.rerun()
             record_form(df, rec)
         else:
@@ -3268,7 +3856,11 @@ def page_records(past, df):
                 return
             show = with_status(view).sort_values('날짜', ascending=False).reset_index(drop=True)
             show['양도 금액'] = show['양도'].map(lambda v: '' if pd.isna(v) else won(v))
-            cols = ['상태', '날짜', '시간', '제목', '배우', '극장', '자리', '할인', '가격', '양도 금액', '이벤트', '메모', '마감']
+            show['별점'] = show['별점'].map(stars)
+            cols = ['상태', '날짜', '시간', '제목', '배우', '극장', '자리', '할인', '가격', '양도 금액', '별점', '감상', '이벤트', '메모', '마감']
+            for c_ in ('별점', '감상'):
+                if not (show[c_] != '').any():
+                    cols.remove(c_)
             if not show['양도'].notna().any():
                 cols.remove('양도 금액')
             if not (show['시간'] != '').any():
@@ -3317,6 +3909,9 @@ def page_records(past, df):
                     if y1.button("네, 되돌리기", key="restore_yes"):
                         try:
                             shutil.copyfile(BACKUP_PATH, EXCEL_PATH)
+                            if st.session_state.get('backup_name'):          # 다른 엑셀로 바꿨던 거면 이름도 되돌림
+                                CFG['excel_name'], CFG['excel_since'] = st.session_state.pop('backup_name')
+                                save_settings(CFG)
                             st.session_state.pop('confirm_restore', None)
                             st.session_state.pop('edit_row', None)
                             st.cache_data.clear()
@@ -3369,7 +3964,8 @@ def _set_open_cb(sec):
 
 def _init_setting_keys():
     s = st.session_state
-    for name in ('hide_money', 'start_page', 'home_layout', 'font', 'typeface', 'accent', 'due_days', 'week_start', 'top_n'):
+    for name in ('hide_money', 'start_page', 'home_layout', 'font', 'typeface', 'accent', 'due_days', 'week_start', 'top_n',
+                 'rate_n'):
         s.setdefault(f"set_{name}", CFG[name])
     for sec in HOME_SECTIONS:
         s.setdefault(f"set_open_{sec}", CFG['open'].get(sec, True))
@@ -3412,11 +4008,14 @@ def settings_dialog():
                              args=("week_start",), format_func=lambda v: f"{v}요일")
         st.select_slider("입금 마감 알림", options=[1, 3, 7, 14, 30], key="set_due_days", on_change=_set_cb,
                          args=("due_days",), format_func=lambda d: f"{d}일 전부터")
+        st.segmented_control("별점을 기다리는 공연", [4, 8, 12, 0], key="set_rate_n", on_change=_set_cb,
+                             args=("rate_n",), format_func=lambda n: "전부" if n == 0 else f"{n}개",
+                             help="홈에 한 번에 보여 줄 개수예요. 최근 3주 안에 본 공연 중 별점이 없는 것만 나와요.")
     st.divider()
     st.markdown("##### 홈에서 처음부터 펼쳐 둘 칸")
-    cols = st.columns(3)
+    cols = st.columns(4)
     for i, (sec, label) in enumerate(HOME_SECTIONS.items()):
-        cols[i % 3].checkbox(label, key=f"set_open_{sec}", on_change=_set_open_cb, args=(sec,))
+        cols[i % 4].checkbox(label, key=f"set_open_{sec}", on_change=_set_open_cb, args=(sec,))
     if IN_BROWSER:
         st.divider()
         data_settings()
@@ -3448,7 +4047,7 @@ def blank_workbook(path):
         cell.font = Font(bold=True)
         cell.fill = PatternFill("solid", fgColor="EFE9EB")
         cell.alignment = Alignment(horizontal="center")
-    for col, w in zip("ABCDEFGHIJKLM", (24, 30, 12, 16, 20, 12, 10, 16, 30, 8, 18, 10, 12)):
+    for col, w in zip("ABCDEFGHIJKLMNO", (24, 30, 12, 16, 20, 12, 10, 16, 30, 8, 18, 10, 12, 8, 34)):
         ws.column_dimensions[col].width = w
     ws.freeze_panes = "A2"
     _season_ws(wb)
@@ -3470,20 +4069,29 @@ def check_excel(data):
     return None
 
 
-def put_excel(data):
-    """올린 엑셀로 바꿈. 지금 있던 기록은 백업 파일로 옮겨 둠"""
+def excel_name():
+    """지금 쓰는 엑셀의 이름: 웹은 올린 파일 이름을 설정에 기억, 컴퓨터는 실제 파일 이름"""
+    return CFG.get('excel_name') or os.path.basename(EXCEL_PATH) if IN_BROWSER else os.path.basename(EXCEL_PATH)
+
+
+def put_excel(data, name=None):
+    """올린 엑셀로 바꿈. 지금 있던 기록은 백업 파일로 옮겨 둠 (이름도 기억해 두고 되돌리면 같이 돌아감)"""
     if os.path.exists(EXCEL_PATH):
         shutil.copyfile(EXCEL_PATH, BACKUP_PATH)
         st.session_state['backup_time'] = datetime.datetime.now()
+        st.session_state['backup_name'] = (CFG.get('excel_name', ''), CFG.get('excel_since', ''))
     with open(EXCEL_PATH, 'wb') as f:
         f.write(data)
+    CFG['excel_name'] = name or ''
+    CFG['excel_since'] = datetime.date.today().isoformat()
+    save_settings(CFG)
     st.cache_data.clear()
     st.cache_resource.clear()
 
 
 # 내려받는 엑셀 꾸미기: 머리글·열 너비·날짜 형식 + 직접 쓸 때 도와주는 목록·안내
 XL_WIDTH = {'뮤지컬 제목': 24, '출연 배우': 34, '관람 날짜': 17, '관람 자리': 14, '극장': 22, '할인': 18, '가격': 11,
-            '이벤트': 16, '메모': 28, '관람': 8, '입금 마감': 17, '공연 시간': 10, '양도 금액': 11}
+            '이벤트': 16, '메모': 28, '관람': 8, '입금 마감': 17, '공연 시간': 10, '양도 금액': 11, '별점': 8, '감상': 34}
 XL_HELP = {
     '뮤지컬 제목': ('작품', '목록에서 고르거나 새 제목을 그냥 적어요.'),
     '출연 배우': ('출연 배우', '쉼표로 나눠 적어요. 같은 작품은 배역 순서를 맞추면 배역별 통계가 정확해져요.\n예: 이한별, 최수진, 이채원'),
@@ -3498,6 +4106,8 @@ XL_HELP = {
     '입금 마감': ('입금 마감', '무통장 입금 마감일. 없으면 비워 둬요.'),
     '공연 시간': ('공연 시간', '예: 19:30, 14:00'),
     '양도 금액': ('양도 금액', '못 본 표를 양도하고 받은 돈. 지출에서 빼요.\n숫자만. 예: 40000'),
+    '별점': ('별점', '0.5~5. 소수 한 자리까지 (예: 4.5, 4.7). 본 공연만.'),
+    '감상': ('감상', '한 줄 감상. 예: 2막 넘버에서 울었다'),
 }
 
 
@@ -3597,7 +4207,7 @@ def pretty_excel(data):
         letter = get_column_letter(col)
         ws.column_dimensions[letter].width = XL_WIDTH.get(name, 14)
         fmt = {'관람 날짜': '[$-412]yyyy-mm-dd (aaa)', '입금 마감': '[$-412]yyyy-mm-dd (aaa)', '가격': '#,##0',
-               '양도 금액': '#,##0', '공연 시간': 'hh:mm'}.get(name)
+               '양도 금액': '#,##0', '공연 시간': 'hh:mm', '별점': '0.0'}.get(name)
         for r in range(2, last + 1):
             cell = ws.cell(r, col)
             if fmt:
@@ -3642,7 +4252,9 @@ def pretty_excel(data):
     for name in ('가격', '양도 금액'):
         add_dv(name, type='whole', operator='greaterThanOrEqual', formula1='0', showErrorMessage=True,
                errorTitle=name, error='숫자만 적어요. 예: 55000')
-    for name in ('출연 배우', '관람 날짜', '관람 자리', '메모', '입금 마감', '공연 시간'):
+    add_dv('별점', type='decimal', operator='between', formula1='0.5', formula2='5', showErrorMessage=True,
+           errorTitle='별점', error='0.5부터 5까지 숫자만 적어요. 예: 4.5, 4.7')
+    for name in ('출연 배우', '관람 날짜', '관람 자리', '메모', '입금 마감', '공연 시간', '감상'):
         add_dv(name)
     # 색: 앞으로 볼 공연은 연한 포인트 색, 미관람은 회색 글씨
     ws.conditional_formatting = ConditionalFormattingList()
@@ -3682,6 +4294,7 @@ def pretty_excel(data):
             ('색', '앞으로 볼 공연은 연한 색, 미관람은 회색 줄긋기, 미정은 회색 기울임으로 보여요.'),
             ('미정', '아직 표를 안 잡은 공연은 관람 칸에 미정. 날짜를 몰라도 적어 둘 수 있어요(맨 아래에 모아 둬요). 통계와 지출에는 들어가지 않아요.'),
             ('양도', '못 본 표를 양도했으면 관람 칸은 미관람, 양도 금액 칸에 받은 돈. 지출 = 가격 − 양도 금액.'),
+            ('별점', '본 공연에 0.5~5점(소수 한 자리)과 한 줄 감상을 남길 수 있어요. 앱에서는 달력의 티켓 창이나 홈에서 별을 누르면 돼요.'),
             ('연도별 접기', '왼쪽의 +/− 단추로 연도마다 접고 펼 수 있어요. 지난 연도는 접힌 채로 열려요. 왼쪽 위 1은 모두 접기, 2는 모두 펼치기예요.'),
             ('앱에 반영', '엑셀에서 고친 뒤 앱의 설정 → 기록 파일 → 다른 엑셀로 바꾸기로 올리면 반영돼요.')]
     for i, (k, v) in enumerate(tips, start=3):
@@ -3719,7 +4332,8 @@ def _exported():
 
 
 def download_excel(key, primary=False):
-    name = f"My_Musicals_{datetime.date.today():%Y%m%d}.xlsx"
+    stem = re.sub(r'(_\d{8})+$', '', os.path.splitext(excel_name())[0]) or "My_Musicals"   # 날짜가 쌓이지 않게
+    name = f"{stem}_{datetime.date.today():%Y%m%d}.xlsx"
     stretch(st.download_button, "엑셀 내려받기", data=excel_bytes(), file_name=name, icon=":material/download:",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             type="primary" if primary else "secondary", on_click=_exported, key=key)
@@ -3758,13 +4372,15 @@ def welcome():
             if problem:
                 st.error(problem)
             else:
-                put_excel(data)
+                put_excel(data, up.name)
                 st.rerun()
     with b:
         st.markdown("##### 처음부터 시작")
         st.caption("머리글만 있는 빈 엑셀을 만들어요. 기록 탭에서 하나씩 추가하면 돼요.")
         if st.button("빈 기록으로 시작하기", type="primary", key="start_blank"):
             blank_workbook(EXCEL_PATH)
+            CFG['excel_name'], CFG['excel_since'] = '새 관극일지.xlsx', datetime.date.today().isoformat()
+            save_settings(CFG)
             st.cache_data.clear()
             st.cache_resource.clear()
             st.session_state['page'] = "기록"
@@ -3775,6 +4391,20 @@ def data_settings():
     """설정 창의 '기록 파일' 칸 (웹 버전)"""
     st.markdown("##### 기록 파일")
     last, _ = export_status()
+    try:
+        mt = datetime.datetime.fromtimestamp(os.path.getmtime(EXCEL_PATH))
+        d_, _, w_ = load_data(EXCEL_PATH, os.path.getmtime(EXCEL_PATH))
+        n_rec = len(d_) + len(w_)
+    except OSError:
+        mt, n_rec = None, 0
+    since = CFG.get('excel_since', '')
+    since = datetime.date.fromisoformat(since) if since else None
+    facts = [f"기록 {n_rec}개"] + ([f"{since.month}월 {since.day}일에 올림"] if since else []) + (
+        [f"마지막 수정 {'오늘' if mt.date() == datetime.date.today() else f'{mt.month}월 {mt.day}일'} {mt:%H:%M}"] if mt else [])
+    st.markdown(f"<div style='border:1px solid #EADFE2;border-radius:12px;padding:14px 18px;margin-bottom:12px'>"
+                f"<div style='font-size:0.78rem;color:{SUB}'>지금 쓰는 엑셀</div>"
+                f"<div style='font-weight:700;font-size:1.05rem;margin:2px 0'>{html.escape(excel_name())}</div>"
+                f"<div style='font-size:0.85rem;color:{SUB}'>{', '.join(facts)}</div></div>", unsafe_allow_html=True)
     a, b = st.columns(2, gap="large")
     with a:
         st.caption("기록은 이 브라우저에만 있어요. 브라우저의 사이트 데이터를 지우면 함께 지워지니, 가끔 내려받아 두세요."
@@ -3788,7 +4418,7 @@ def data_settings():
             if problem:
                 st.error(problem)
             elif st.button("이 엑셀로 바꾸기", type="primary", key="replace_yes"):
-                put_excel(up.getvalue())
+                put_excel(up.getvalue(), up.name)
                 st.session_state.pop('replace_upload', None)
                 st.rerun()
 
@@ -3851,13 +4481,20 @@ def main():
     und = df_all['미정'].astype(bool) if len(df_all) else pd.Series(dtype=bool)
     df = assign_seasons(df_all[~und] if len(df_all) else df_all, SEASON_ROWS)
     plans = assign_seasons(df_all, SEASON_ROWS)[und] if und.any() else df.iloc[0:0]
-    PLANS['dated'], PLANS['wish'] = plans, wish
+    PLANS['dated'], PLANS['wish'], PLANS['seen'] = plans, wish, df
     df_all = pd.concat([df, plans]).sort_values(['날짜', '행'], kind='stable') if len(plans) else df
     n_undecided = int(und.sum()) + len(wish)
     today = datetime.date.today()
     past = df[(df['날짜'] <= today) & ~df['미관람'].astype(bool)] if len(df) else df   # 통계는 실제로 본 공연만
     n_plan = int((df['날짜'] > today).sum()) if len(df) else 0
 
+    if goto := st.session_state.pop('_goto', None):        # 고치기 끝 → 원래 보던 화면으로 (메뉴가 그려지기 전에)
+        for k_, v_ in goto.items():
+            if k_ not in ('page', 'row'):
+                st.session_state[k_] = v_
+        st.session_state['page'] = goto['page']
+    if toast := st.session_state.pop('toast', None):
+        st.toast(toast, icon=":material/check_circle:")
     start = str(CFG['start_page']).split()[-1] if str(CFG['start_page']).strip() else ''   # 예전 '🏠 홈' 형식도 읽음
     st.session_state.setdefault('page', start if start in PAGES else PAGES[0])
     with st.sidebar:
@@ -3870,7 +4507,7 @@ def main():
             st.warning(f"입금 마감 {n_due}건 (기록 탭 맨 위)")
         st.divider()
         if IN_BROWSER:
-            st.caption(f"관람 {len(past)}개" + (f", 예정 {n_plan}개" if n_plan else "")
+            st.caption(f"{excel_name()}\n\n관람 {len(past)}개" + (f", 예정 {n_plan}개" if n_plan else "")
                        + (f", 미정 {n_undecided}개" if n_undecided else ""))
             if skipped:
                 st.caption(f"날짜를 읽지 못한 행 {skipped}개는 제외했어요.")
