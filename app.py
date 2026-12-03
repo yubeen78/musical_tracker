@@ -742,6 +742,12 @@ def int_axis(max_value, fmt):
     return alt.Axis(format='d', values=list(range(0, mx + step, step)))
 
 
+def axis_top(series, pad):
+    """막대 축의 끝값. 빈 표나 NaN 이면 1 (NaN 이 차트 JSON 에 들어가면 브라우저 버전에서 차트가 깨짐)"""
+    m = pd.to_numeric(series, errors='coerce').max()
+    return float(m) * pad if pd.notna(m) and m > 0 else 1.0
+
+
 def hbar(counter, label, top=15, kind=None, key=None, height_per=26, value_title='횟수'):
     """가로 막대그래프 (많은 순). kind 를 주면 막대를 눌러 이동"""
     items = counter.most_common(top) if isinstance(counter, Counter) else list(counter)[:top]
@@ -755,7 +761,7 @@ def hbar(counter, label, top=15, kind=None, key=None, height_per=26, value_title
                 axis=alt.Axis(labelLimit=0, labelOverlap=False, labelColor=INK, labelFontSize=chart_fs() + 1,
                               labelPadding=8, domain=False, ticks=False)),
         x=alt.X(f'{value_title}:Q', title=None, axis=None,      # 막대 끝에 숫자가 있으니 아래 눈금·격자는 뺌
-                scale=alt.Scale(domain=[0, float(data[value_title].max()) * 1.18 or 1])))   # 오른쪽 숫자가 잘리지 않게 여유
+                scale=alt.Scale(domain=[0, axis_top(data[value_title], 1.18)])))   # 오른쪽 숫자가 잘리지 않게 여유
     bar = base.mark_bar(color=ACCENT, cornerRadiusEnd=4, cursor='pointer' if kind else 'default').encode(
         tooltip=[label, alt.Tooltip(f'{value_title}:Q', format=fmt)])
     if kind:
@@ -777,12 +783,15 @@ def vbar(data, x, y='횟수', x_title=None, height=260, order=None, kind=None, k
     xenc = alt.X(f'{x}:O', title=x_title, sort=order,
                  axis=alt.Axis(labelAngle=0, labelOverlap=False, labelLimit=0, labelColor=INK, labelFontSize=chart_fs(),
                                domainColor=PERF, ticks=False, labelPadding=6, titleColor=SUB))
+    if data.empty:
+        st.caption("기록이 없어요.")
+        return
     data = data.copy()
     # 막대 위 숫자: 금액은 '41만'처럼 줄여서 옆 막대 숫자와 겹치지 않게 (정확한 값은 마우스를 올리면)
     data['_lab'] = data[y].map(lambda v: (f"{v / 10000:.1f}만".replace(".0만", "만") if v >= 10000 else f"{v:,.0f}")
                                if fmt != 'd' else f"{int(v)}")
     base = alt.Chart(data).encode(x=xenc, y=alt.Y(f'{y}:Q', title=None, axis=None,
-                                                  scale=alt.Scale(domain=[0, float(data[y].max()) * 1.15 or 1])))
+                                                  scale=alt.Scale(domain=[0, axis_top(data[y], 1.15)])))
     bar = base.mark_bar(color=color or ACCENT, cornerRadiusTopLeft=4, cornerRadiusTopRight=4,
                         cursor='pointer' if kind else 'default').encode(tooltip=[x, alt.Tooltip(f'{y}:Q', format=fmt)])
     if kind:
