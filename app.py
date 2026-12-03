@@ -1298,12 +1298,18 @@ def home_timeline(past, df, up, nums):
 # ──────────────────────────────────────────────
 # 홈 구성 2: 회전문
 # ──────────────────────────────────────────────
-def current_season(df, title):
-    """그 작품의 '지금 시즌' 기록: 가장 최근에 본 기록의 시즌 (아직 안 봤으면 가장 가까운 예정의 시즌)"""
+def current_season(df, title, days=60):
+    """그 작품의 '지금 시즌' 기록
+    - 최근 days 일 안에 본 기록이 있으면 그 시즌
+    - 마지막으로 본 지 오래됐고 예매해 둔 공연이 있으면 그 예매의 시즌 (새 시즌이 곧 시작하는 경우)
+    - 둘 다 아니면 마지막으로 본 시즌"""
     today = datetime.date.today()
-    g = df[(df['제목'] == title) & ~df['미관람'].astype(bool)]
-    seen = g[g['날짜'] <= today]
-    anchor = seen.iloc[-1] if len(seen) else (g.iloc[0] if len(g) else None)
+    g = df[(df['제목'] == title) & ~df['미관람'].astype(bool)].sort_values('날짜')
+    seen, ahead = g[g['날짜'] <= today], g[g['날짜'] > today]
+    if len(seen) and (seen.iloc[-1]['날짜'] >= today - datetime.timedelta(days=days) or not len(ahead)):
+        anchor = seen.iloc[-1]
+    else:
+        anchor = ahead.iloc[0] if len(ahead) else None
     return g[g['시즌시작'] == anchor['시즌시작']] if anchor is not None else g
 
 
