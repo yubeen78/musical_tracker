@@ -15,6 +15,7 @@ import shutil
 import calendar
 import datetime
 import threading
+import itertools
 from collections import Counter, defaultdict
 from copy import copy
 from contextlib import contextmanager
@@ -68,7 +69,7 @@ TYPEFACES = {
 }
 HOME_SECTIONS = {'years': '연도별과 최근 관람', 'top': '많이 본 작품과 배우, 극장'}
 DEFAULTS = {'hide_money': False, 'start_page': "홈", 'font': '보통', 'typeface': '프로그램북', 'home_layout': '타임라인', 'accent': '로즈', 'due_days': 14,
-            'week_start': '월', 'top_n': 10, 'last_export': '',
+            'week_start': '월', 'top_n': 10, 'last_export': '', 'recap_hide': '',
             'open': {'due': True, 'upcoming': False, 'onthisday': True, 'years': False, 'top': True}}
 CFG = {}
 
@@ -1057,7 +1058,7 @@ def alert_box(df):
 INK, SUB, PERF, WARN = "#2A2830", "#8A7F83", "#DDD7D9", "#C8402F"   # 잉크 · 보조 글씨 · 절취선 · 마감 경고
 HERO_STUB, HERO_PAD, MINI_STUB, MINI_PAD = 118, 18, 58, 12          # 티켓 치수 (px)
 TL_W = 236                                                            # 타임라인 티켓 너비
-HOME_LAYOUTS = ['타임라인', '회전문', '잔디']
+HOME_LAYOUTS = ['타임라인', '회전문', '잔디', '결산']   # '결산' 은 화면에 '2026 결산'처럼 연도를 붙여 보임
 
 
 # ──────────────────────────────────────────────
@@ -1586,6 +1587,410 @@ def home_grass(past, df, up, nums):
 # ──────────────────────────────────────────────
 # 홈
 # ──────────────────────────────────────────────
+# ──────────────────────────────────────────────
+# 홈 구성 4: 연말 결산 (12월에는 올해, 1~11월에는 지난해)
+# ──────────────────────────────────────────────
+RECAP = '결산'                                    # home_layout 에 저장되는 값 (화면에는 '2026 결산')
+PLUM, PLUM2, GOLD, BLUSH, MIST = "#2B1620", "#4A2F3A", "#D9B36A", "#E79AAB", "#C9B5BB"
+SEAT_ROW_RE = re.compile(r'(\d+)\s*열|^\s*([A-Za-z])\s*-?\s*\d')
+HTML2CANVAS = "https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"
+TYPE_TEXT = {
+    '회전문 탐험가': "새 작품을 {titles}편이나 찾아다니면서도, 한번 꽂힌 작품은 끝까지 돌아요. 탐험과 회전문을 동시에 하는 드문 유형이에요.",
+    '회전문형': "마음에 든 작품은 끝까지 돌아요. 캐스팅 조합을 다 보기 전에는 멈추지 못해요.",
+    '탐험가형': "새 작품이 올라오면 일단 가 봐요. 올해 본 작품 수가 그 증거예요.",
+    '배우 덕후형': "작품보다 배우를 따라가요. 캐스팅표부터 확인하는 타입이에요.",
+    '단골형': "극장 한 곳에 뿌리를 내렸어요. 로비 동선은 눈 감고도 알아요.",
+    '나눔 요정형': "나눔과 초대가 유난히 자주 찾아와요. 좋은 자리는 좋은 인연이 데려다줘요.",
+}
+
+
+def recap_year():
+    t = datetime.date.today()
+    return t.year if t.month == 12 else t.year - 1
+
+
+def layout_label(v):
+    return f"{recap_year()} 결산" if v == RECAP else v
+
+
+def seat_row(seat):
+    """'C05' → 'C열', 'B구역 3열 10' → '3열'. 못 읽으면 None"""
+    m = SEAT_ROW_RE.search(str(seat or ''))
+    if not m:
+        return None
+    return f"{m.group(1)}열" if m.group(1) else f"{m.group(2).upper()}열"
+
+
+def recap_data(past, df, year):
+    """결산에 쓸 숫자들. 그해 본 공연이 없으면 None"""
+    today = datetime.date.today()
+    seen = past[past['연도'] == year]
+    if seen.empty:
+        return None
+    before = past[past['연도'] < year]
+    n = len(seen)
+    d = {'year': year, 'n': n, 'titles': seen['제목'].nunique(), 'first': seen.iloc[0], 'last': seen.iloc[-1],
+         'theaters': seen.loc[seen['극장명'] != '', '극장명'].nunique(),
+         'spend': money(df[df['연도'] == year])[0],
+         'ahead': int(((df['연도'] == year) & (df['날짜'] > today)).sum()) if len(df) else 0}
+    actors = actor_counter(seen)
+    d['actors'] = len(actors)
+    new = Counter({a: c for a, c in actors.items() if a not in set(actor_counter(before))})
+    d['new_actors'] = len(new)
+    d['new_titles'] = len(set(seen['제목']) - set(before['제목']))
+
+    # 어워즈
+    awards = []
+    top = actors.most_common(2)
+    if top:
+        awards.append(('올해의 배우상', top[0][0], f"{top[0][1]}번 만난 배우",
+                       f"2위 {top[1][0]} {top[1][1]}번" if len(top) > 1 else ''))
+    nt = new.most_common(1)
+    if nt and nt[0][1] >= 2:
+        awards.append(('신인상', nt[0][0], f"올해 처음 만나 벌써 {nt[0][1]}번", f"올해 처음 본 배우는 {len(new)}명"))
+    pairs = Counter()
+    for lst in seen['배우목록']:
+        for a, b in itertools.combinations(sorted(set(lst)), 2):
+            pairs[(a, b)] += 1
+    pt = pairs.most_common(2)
+    if pt and pt[0][1] >= 2:
+        note = ''
+        if len(pt) > 1:
+            note = (f"공동 수상: {pt[1][0][0]} & {pt[1][0][1]}" if pt[1][1] == pt[0][1]
+                    else f"2위 {pt[1][0][0]} & {pt[1][0][1]} {pt[1][1]}번")
+        awards.append(('베스트 페어상', f"{pt[0][0][0]} & {pt[0][0][1]}", f"같은 무대에서 {pt[0][1]}번", note))
+    th = Counter(seen.loc[seen['극장명'] != '', '극장명'])
+    th_top = th.most_common(1)[0] if th else None
+    if th_top:
+        awards.append(('개근상', th_top[0], f"{th_top[1]}번 출석, 제2의 집", f"극장을 적은 {sum(th.values())}회 중 {th_top[1]}회"))
+    (rev_title, rev_season), rev_n = Counter(zip(seen['제목'], seen['시즌'])).most_common(1)[0]
+    if rev_n >= 2:
+        awards.append(('회전문상', rev_title, f"한 시즌에 {rev_n}번", f"{rev_season} 시즌"))
+    if not hide_money():
+        paid = seen[seen['가격'].notna() & (seen['가격'].fillna(0) > 0)]
+        g = paid.groupby('제목')['가격'].agg(['mean', 'count'])
+        g = g[g['count'] >= 2].sort_values('mean')
+        if len(g):
+            awards.append(('가성비상', g.index[0], f"회당 {won(int(g.iloc[0]['mean']))}", f"유료 관람 {int(g.iloc[0]['count'])}회 평균"))
+    f = d['first']
+    if len(awards) < 6:
+        awards.append(('개막상', f['제목'], f"{year}년 첫 관극", f"{f['날짜'].month}월 {f['날짜'].day}일"))
+    d['awards'] = awards[:6]
+
+    # 취향
+    wd = Counter(x.weekday() for x in seen['날짜'])
+    d['weekdays'] = [(WEEKDAYS[i], wd.get(i, 0)) for i in range(7)]
+    d['top_wd'] = WEEKDAYS[max(range(7), key=lambda i: wd.get(i, 0))]
+    times = [t for t in seen['시간'] if re.fullmatch(r'\d{2}:\d{2}', t or '')]
+    d['timed'], d['night'] = len(times), sum(t >= '17:00' for t in times)
+    d['day'] = d['timed'] - d['night']
+    d['double'] = sum(1 for v in Counter(seen['날짜']).values() if v >= 2)
+    rows = Counter(r for r in map(seat_row, seen['자리']) if r)
+    d['row'] = rows.most_common(1)[0] if rows else None
+    weeks = Counter(x - datetime.timedelta(days=x.weekday()) for x in seen['날짜'])
+    d['week'] = weeks.most_common(1)[0]
+    d['month'] = Counter(x.month for x in seen['날짜']).most_common(1)[0]
+    days = sorted(set(seen['날짜']))
+    d['gap'] = max(((b - a).days, a, b) for a, b in zip(days, days[1:])) if len(days) > 1 else None
+
+    # 넘은 숫자: 그해에 찍은 100번째·50번째… (모자라면 10단위)
+    seq = past.sort_values(['날짜', '행']).reset_index(drop=True)
+    idx = [i + 1 for i, y in enumerate(seq['연도']) if y == year]
+    lo, hi = idx[0], idx[-1]
+    marks = []
+    for step in (100, 50, 10):
+        marks = [k for k in range(step, hi, step) if k >= lo]
+        if len(marks) >= 2:
+            break
+    if lo == 1:
+        marks = [1] + marks
+    d['miles'] = [(k, seq.iloc[k - 1], False) for k in marks[-3:]] + [(hi, seq.iloc[hi - 1], True)]
+
+    # 유형 (재미용): 기준값 대비 얼마나 두드러지는지
+    free = int((seen['가격'].fillna(-1) == 0).sum())      # 나눔·초대 (할인은 대부분 받으니 기준에서 뺌)
+    scores = {'회전문형': rev_n / n / 0.10, '탐험가형': d['titles'] / n / 0.35,
+              '배우 덕후형': (top[0][1] / n / 0.12) if top else 0,
+              '단골형': (th_top[1] / max(sum(th.values()), 1) / 0.25) if th_top else 0,
+              '나눔 요정형': free / n / 0.15}
+    kind = max(scores, key=scores.get)
+    if kind in ('회전문형', '탐험가형') and min(scores['회전문형'], scores['탐험가형']) >= 0.8 and rev_n >= 5:
+        kind = '회전문 탐험가'
+    proof = {'회전문 탐험가': [('탐험', f"{d['titles']}편, 처음 본 배우 {len(new)}명"), ('회전문', f"〈{rev_title}〉 한 시즌 {rev_n}회")],
+             '회전문형': [('회전문', f"〈{rev_title}〉 한 시즌 {rev_n}회"), ('비중', f"올해 관극의 {round(rev_n / n * 100)}%")],
+             '탐험가형': [('작품', f"{d['titles']}편 관람"), ('처음 본 작품', f"{d['new_titles']}편")],
+             '배우 덕후형': [('배우', f"{top[0][0]} {top[0][1]}번" if top else ''), ('만난 배우', f"{len(actors)}명")],
+             '단골형': [('극장', f"{th_top[0]} {th_top[1]}번" if th_top else ''),
+                      ('비중', f"극장을 적은 관극의 {round(th_top[1] / max(sum(th.values()), 1) * 100)}%" if th_top else '')],
+             '나눔 요정형': [('나눔·초대', f"{free}회"), ('비중', f"올해 관극의 {round(free / n * 100)}%")]}[kind]
+    extra = []
+    if d['timed'] >= n * 0.3:
+        extra.append(f"밤공 {round(d['night'] / d['timed'] * 100)}%")
+    if d['row']:
+        extra.append(f"{d['row'][0]} {d['row'][1]}번")
+    if extra:
+        proof = proof + [('덤', ", ".join(extra))]
+    d['type'] = (kind, TYPE_TEXT[kind].format(titles=d['titles']), proof)
+    return d
+
+
+def recap_css():
+    st.markdown(f"""<style>
+    .rc-wrap {{ display:flex; flex-direction:column; gap:56px; padding:4px 0 8px; background:#fff; }}
+    .rc-wrap .hd {{ font-family:var(--head-font) !important; }}
+    .rc-hero, .rc-type {{ position:relative; overflow:hidden; border-radius:22px; background:{PLUM}; color:#F7EDEF; }}
+    .rc-hero {{ padding:60px clamp(22px, 4vw, 54px) 0; }}
+    .rc-hero::before {{ content:""; position:absolute; left:0; right:0; top:0; height:26px;
+        background:radial-gradient(circle at 50% 0, #4A2232 19px, transparent 20px) repeat-x; background-size:44px 26px; }}
+    .rc-top {{ display:flex; justify-content:space-between; flex-wrap:wrap; gap:10px; align-items:center; }}
+    .rc-pill {{ border:1px solid {GOLD}; color:{GOLD}; border-radius:999px; padding:4px 14px; font-size:0.8rem; font-weight:600; }}
+    .rc-span {{ font-size:0.8rem; color:{MIST}; }}
+    .rc-head {{ display:flex; flex-wrap:wrap; align-items:flex-end; gap:10px 38px; margin-top:26px; }}
+    .rc-year {{ font-size:clamp(5.5rem, 14vw, 12rem); font-weight:800; line-height:0.95; margin-top:8px; letter-spacing:-0.04em; color:{BLUSH}; }}
+    .rc-h1 {{ margin:0 !important; padding:0 !important; font-size:clamp(1.8rem, 3.2vw, 2.7rem) !important; font-weight:700 !important; line-height:1.25 !important; color:#fff; }}
+    .rc-sub {{ margin:12px 0 0; font-size:1rem; line-height:1.6; color:{MIST}; }}
+    .rc-stats {{ display:grid; grid-template-columns:repeat(auto-fit, minmax(110px, 1fr)); margin-top:44px; border-top:1px solid {PLUM2}; }}
+    .rc-stats > div {{ padding:20px 16px 24px; border-left:1px solid {PLUM2}; }}
+    .rc-stats > div:first-child {{ border-left:0; padding-left:0; }}
+    .rc-l {{ font-size:0.8rem; color:{MIST}; }}
+    .rc-v {{ font-size:2rem; font-weight:700; color:#fff; font-variant-numeric:tabular-nums; }}
+    .rc-v, .rc-n {{ display:flex; align-items:baseline; gap:3px; line-height:1.15 !important; }}
+    .rc-v small, .rc-n small {{ font-family:var(--body-font) !important; font-size:0.85rem; font-weight:500; line-height:1.15; }}
+    .rc-v small {{ color:{MIST}; }}
+    .rc-sec {{ display:flex; flex-direction:column; gap:20px; }}
+    .rc-sh {{ display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:6px; }}
+    .rc-sh h2 {{ margin:0 !important; padding:0 !important; font-size:1.85rem !important; font-weight:800 !important; color:{INK}; line-height:1.3 !important; }}
+    .rc-sh > span {{ font-size:0.88rem; color:#6F6569; }}
+    .rc-wrap h1 span, .rc-wrap h2 span {{ font-size:inherit !important; font-weight:inherit !important; line-height:inherit !important; }}
+    .rc-wrap [data-testid="stHeaderActionElements"] {{ display:none !important; }}
+    .rc-grid3 {{ display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:16px; }}
+    .rc-aw {{ background:#fff; border:1px solid #EADFE2; border-radius:16px; padding:24px; }}
+    .rc-aw.first {{ background:#FBF0F2; border-color:#EBC7CF; }}
+    .rc-prize {{ display:flex; align-items:center; gap:10px; font-size:0.88rem; font-weight:700; color:#8E3346; }}
+    .rc-seal {{ display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; border-radius:50%;
+        background:#F3E6C8; color:#6B4E14; font-weight:700; font-size:0.85rem; }}
+    .rc-aw.first .rc-seal {{ background:{ACCENT}; color:#fff; }}
+    .rc-who {{ font-size:1.9rem; font-weight:700; line-height:1.2; margin-top:18px; color:{INK}; word-break:keep-all; }}
+    .rc-why {{ font-size:1rem; margin-top:4px; color:{INK}; }}
+    .rc-note {{ font-size:0.8rem; color:#6F6569; margin-top:16px; padding-top:10px; border-top:1px dashed #E6DFE2; min-height:1em; }}
+    .rc-grid4 {{ display:grid; grid-template-columns:repeat(auto-fill, minmax(220px, 1fr)); gap:16px; }}
+    .rc-big {{ grid-column:span 2; background:#FAF7F8; border-radius:16px; padding:26px; display:flex; flex-direction:column; }}
+    .rc-sm {{ border:1px solid #EADFE2; border-radius:16px; padding:22px; }}
+    .rc-k {{ font-size:0.88rem; color:#6F6569; }}
+    .rc-t {{ font-size:2.1rem; font-weight:800; margin-top:4px; color:{INK}; line-height:1.2; }}
+    .rc-n {{ font-size:2.4rem; font-weight:800; margin-top:4px; color:{INK}; }}
+    .rc-d {{ font-size:0.9rem; margin-top:6px; line-height:1.5; color:{INK}; }}
+    .rc-bars {{ display:flex; align-items:flex-end; gap:10px; height:120px; margin-top:22px; }}
+    .rc-bars > div {{ flex:1; display:flex; flex-direction:column; align-items:center; justify-content:flex-end; gap:5px; height:100%; }}
+    .rc-bars i {{ display:block; width:100%; max-width:44px; border-radius:6px 6px 2px 2px; background:#E8C9D0; }}
+    .rc-bars i.on {{ background:{ACCENT}; }}
+    .rc-bars span {{ font-size:0.75rem; color:#6F6569; }} .rc-bars b {{ font-size:0.82rem; color:{INK}; }}
+    .rc-split {{ display:flex; height:44px; border-radius:10px; overflow:hidden; margin-top:auto; font-size:0.88rem; font-weight:600; }}
+    .rc-split div {{ display:flex; align-items:center; padding:0 14px; white-space:nowrap; }}
+    .rc-miles {{ list-style:none; margin:0; padding:0; display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); }}
+    .rc-miles li {{ position:relative; padding:32px 12px 0 0; border-top:2px solid #E6DFE2; margin:0; }}
+    .rc-miles li::before {{ content:""; position:absolute; top:-8px; left:0; width:14px; height:14px; border-radius:50%; background:{PLUM}; }}
+    .rc-miles li.now::before {{ background:{ACCENT}; box-shadow:0 0 0 4px #F3D6DD; }}
+    .rc-type {{ padding:46px clamp(22px, 4vw, 54px); display:flex; flex-wrap:wrap; gap:28px 52px; align-items:center; }}
+    .rc-type .rc-k {{ color:{GOLD}; font-weight:600; }}
+    .rc-type h2 {{ margin:8px 0 0 !important; padding:0 !important; font-size:clamp(2.4rem, 5vw, 3.6rem) !important; font-weight:800 !important; color:#fff; line-height:1.2 !important; }}
+    .rc-type p {{ margin:14px 0 0; font-size:1.05rem; line-height:1.7; color:#E2D3D7; }}
+    .rc-type ul {{ flex:1 1 280px; list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:10px; }}
+    .rc-type li {{ border:1px solid {PLUM2}; border-radius:12px; padding:13px 18px; display:flex; justify-content:space-between; gap:12px; margin:0; }}
+    .rc-type li span:first-child {{ color:{MIST}; }}
+    .rc-foot {{ flex-basis:100%; font-size:0.8rem; color:#A8949A; }}
+    @media (max-width:640px) {{ .rc-big {{ grid-column:auto; }} .rc-stats > div {{ border-left:0; padding-left:0; }} }}
+    </style>""", unsafe_allow_html=True)
+
+
+def recap_html(d):
+    e = html.escape
+    year, n = d['year'], d['n']
+    f, last = d['first'], d['last']
+    now = datetime.date.today()
+    span_end = f"{last['날짜']:%m.%d}"
+    stats = [("관람", f"{n}", "회", ""), ("본 작품", f"{d['titles']}", "편", ""), ("만난 배우", f"{d['actors']}", "명", ""),
+             ("간 극장", f"{d['theaters']}", "곳", "")]
+    if not hide_money():
+        m = man_won(d['spend'])
+        num, unit = (m[:-2], "만원") if m.endswith("만원") else (m, "")
+        stats.append(("지출", num, unit, " rc-money"))
+    out = ["<div class='rc-wrap'>",
+           "<section class='rc-hero'><div class='rc-top'><span class='rc-pill'>연말 결산</span>"
+           f"<span class='rc-span'>{year}.01.01 – {span_end} 관람 기준</span></div>"
+           f"<div class='rc-head'><div class='rc-year hd'>{year}</div><div>"
+           f"<h1 class='rc-h1 hd'>{'올해' if year == now.year else f'{year}년에'} {n}번,<br>막이 올랐어요</h1>"
+           f"<p class='rc-sub'>{f['날짜'].month}월 {f['날짜'].day}일 〈{e(f['제목'])}〉으로 열고, "
+           f"{last['날짜'].month}월 {last['날짜'].day}일 〈{e(last['제목'])}〉까지 {'왔어요' if year == now.year else '봤어요'}.</p>"
+           "</div></div><div class='rc-stats'>"]
+    out += [f"<div class='{cls.strip()}'><div class='rc-l'>{l}</div><div class='rc-v hd'>{v}<small>{u}</small></div></div>"
+            for l, v, u, cls in stats]
+    out.append("</div></section>")
+
+    out.append(f"<section class='rc-sec'><div class='rc-sh'><h2 class='hd'>{year} 관극 어워즈</h2>"
+               f"<span>{year}년 기록에서 고른 {len(d['awards'])}개의 상</span></div><div class='rc-grid3'>")
+    for i, (prize, who, why, note) in enumerate(d['awards']):
+        out.append(f"<div class='rc-aw{' first' if i == 0 else ''}{' rc-money' if prize == '가성비상' else ''}'>"
+                   f"<div class='rc-prize'><span class='rc-seal hd'>{i + 1}</span>{e(prize)}</div>"
+                   f"<div class='rc-who hd'>{e(who)}</div><div class='rc-why'>{e(why)}</div>"
+                   f"<div class='rc-note'>{e(note)}</div></div>")
+    out.append("</div></section>")
+
+    peak = max(c for _, c in d['weekdays']) or 1
+    bars = "".join(f"<div><span>{c}</span><i class='{'on' if c == peak else ''}' style='height:{max(round(c / peak * 76), 3)}px'></i>"
+                   f"<b>{w}</b></div>" for w, c in d['weekdays'])
+    tiles = [f"<div class='rc-big'><div class='rc-k'>가장 많이 간 요일</div><div class='rc-t hd'>{d['top_wd']}요일의 관객</div>"
+             f"<div class='rc-bars'>{bars}</div></div>"]
+    if d['timed'] >= n * 0.3:
+        day, night = d['day'], d['night']
+        title = "확실한 밤공파" if night >= day * 2 else "낮공 마니아" if day >= night * 2 else "낮밤 가리지 않는 관객"
+        tiles.append(f"<div class='rc-big'><div class='rc-k'>낮공 vs 밤공</div><div class='rc-t hd'>{title}</div>"
+                     f"<div class='rc-d'>시간을 적은 {d['timed']}회 중 밤공 {night}회, 낮공 {day}회</div>"
+                     f"<div class='rc-split' style='margin-top:22px'><div style='flex:{max(day, 1)};background:#F3D6DD;color:#8E3346'>낮 {day}</div>"
+                     f"<div style='flex:{max(night, 1)};background:{PLUM};color:#fff;justify-content:flex-end'>밤 {night}</div></div></div>")
+    else:
+        mo, mc = d['month']
+        tiles.append(f"<div class='rc-big'><div class='rc-k'>가장 많이 본 달</div><div class='rc-t hd'>{mo}월, {mc}편</div>"
+                     "<div class='rc-d'>기록에 공연 시간을 적으면 낮공과 밤공도 나눠 볼 수 있어요.</div></div>")
+    small = []
+    if d['double']:
+        small.append(("하루 두 편 본 날", f"{d['double']}<small>일</small>", "낮공 보고 밤공까지, 연강 체력 인정"))
+    if d['row']:
+        small.append(("가장 많이 앉은 자리", f"{d['row'][0]} 사람", f"{d['row'][0]}에서 {d['row'][1]}번"))
+    wk, wn = d['week']
+    small.append(("가장 바빴던 주", f"{wn}<small>편</small>", f"{wk.month}월 {wk.day}일부터 일주일. {d['month'][0]}월은 한 달에 {d['month'][1]}편"))
+    if d['gap']:
+        g, a, b = d['gap']
+        small.append(("가장 길게 쉰 날", f"{g}<small>일</small>", f"{a.month}월 {a.day}일부터 {b.month}월 {b.day}일까지"))
+    tiles += [f"<div class='rc-sm'><div class='rc-k'>{k}</div><div class='{'rc-n' if '<small>' in v else 'rc-t'} hd'>{v}</div>"
+              f"<div class='rc-d'>{e(t)}</div></div>" for k, v, t in small[:4]]
+    out.append("<section class='rc-sec'><div class='rc-sh'><h2 class='hd'>몰랐던 내 취향</h2>"
+               f"<span>날짜, 공연 시간, 자리로 본 {year}년</span></div><div class='rc-grid4'>" + "".join(tiles) + "</div></section>")
+
+    out.append(f"<section class='rc-sec'><div class='rc-sh'><h2 class='hd'>{year}년에 넘은 숫자</h2>"
+               "<span>처음 관극부터 센 번호</span></div><ol class='rc-miles'>")
+    for k, r, is_last in d['miles']:
+        when = f"{r['날짜'].month}월 {r['날짜'].day}일" + ((", 지금까지" if year == now.year else f", {year}년 마지막") if is_last else "")
+        out.append(f"<li class='{'now' if is_last else ''}'><div class='rc-n hd'>{k}<small>번째</small></div>"
+                   f"<div class='rc-k' style='margin-top:4px'>{when}</div><div class='rc-d' style='font-weight:600'>{e(r['제목'])}</div></li>")
+    out.append("</ol></section>")
+
+    kind, text, proof = d['type']
+    out.append(f"<section class='rc-type'><div style='flex:1 1 320px'><div class='rc-k'>{year}년 나의 관극 유형</div>"
+               f"<h2 class='hd'>{kind}</h2><p>{e(text)}</p></div><ul>"
+               + "".join(f"<li><span>{e(k)}</span><span>{e(v)}</span></li>" for k, v in proof if v)
+               + "</ul><div class='rc-foot'>유형은 기록으로 정한 재미용이에요. 다른 유형: "
+               + ", ".join(x for x in TYPE_TEXT if x != kind) + "</div></section>")
+    out.append("</div>")
+    return "".join(out)
+
+
+def _recap_shot():
+    st.session_state['recap_shot'] = True
+
+
+def home_recap(past, df):
+    s = st.session_state
+    years = sorted(set(past['연도']), reverse=True)
+    default = recap_year() if recap_year() in years else (years[0] if years else recap_year())
+    if s.get('recap_y') not in years:
+        s['recap_y'] = default
+    a, b = st.columns([4, 1], vertical_alignment="bottom")
+    with a:
+        if s.get('recap_once'):
+            if st.button("평소 홈으로", icon=":material/arrow_back:", type="tertiary", key="recap_back"):
+                s['recap_once'] = False
+                st.rerun()
+    if len(years) > 1:
+        b.selectbox("결산 연도", years, key="recap_y", format_func=lambda y: f"{y}년")
+    d = recap_data(past, df, s['recap_y'])
+    if d is None:
+        st.info(f"{s['recap_y']}년에 본 공연이 아직 없어요.")
+        return
+    recap_css()
+    st.markdown(recap_html(d), unsafe_allow_html=True)
+    st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
+    with st.container(border=False, key="recap_save"):
+        l, r = st.columns([3, 2], vertical_alignment="center")
+        if d['year'] == datetime.date.today().year and d['ahead']:
+            l.markdown(f"<div class='home-h' style='margin:0'>올해는 아직 끝나지 않았어요</div><div class='tk-note'>"
+                       f"예매해 둔 공연 {d['ahead']}편이 끝나면 숫자가 바뀌어요.</div>", unsafe_allow_html=True)
+        else:
+            l.markdown("<div class='tk-note'>결산 화면을 그대로 이미지(PNG)로 저장해요.</div>", unsafe_allow_html=True)
+        with r:
+            c1, c2 = st.columns([1, 1.4], vertical_alignment="center")
+            no_money = c1.checkbox("지출 빼고", True, key="recap_nomoney", disabled=hide_money())
+            c2.button("이미지로 저장", icon=":material/download:", type="primary", key="recap_save_btn", on_click=_recap_shot)
+    if s.pop('recap_shot', False):
+        hide = 'true' if (no_money or hide_money()) else 'false'
+        run_js(f"""<script>
+        (async function () {{
+          const P = window.parent, D = P.document, el = D.querySelector('.rc-wrap');
+          if (!el) return;
+          if (!P.html2canvas) await new Promise((ok, no) => {{
+            const sc = D.createElement('script'); sc.src = '{HTML2CANVAS}'; sc.onload = ok; sc.onerror = no; D.head.appendChild(sc); }});
+          const money = {hide} ? [...el.querySelectorAll('.rc-money')] : [];
+          money.forEach(m => m.style.display = 'none');
+          try {{
+            await D.fonts.ready;
+            // html2canvas 는 크기가 다른 글자의 기준선을 어긋나게 그려서, 복사본에서만 단위를 아래 맞춤
+            const fix = doc => doc.querySelectorAll('.rc-v, .rc-n').forEach(x => {{
+              x.style.alignItems = 'flex-end'; const u = x.querySelector('small'); if (u) u.style.marginBottom = '1em'; }});
+            const c = await P.html2canvas(el, {{ scale: 2, backgroundColor: '#ffffff', useCORS: true, onclone: fix }});
+            const a = D.createElement('a');
+            a.download = '관극결산_{d['year']}.png'; a.href = c.toDataURL('image/png');
+            D.body.appendChild(a); a.click(); a.remove();
+          }} finally {{ money.forEach(m => m.style.display = ''); }}
+        }})();
+        </script>""", f"recap_js_{datetime.datetime.now():%H%M%S%f}")
+
+
+def _recap_cb(action):
+    today = datetime.date.today()
+    if action == 'open':
+        st.session_state['recap_once'] = True
+    elif action == 'set':
+        CFG['home_layout'] = RECAP
+        st.session_state['set_home_layout'] = RECAP
+        save_settings(CFG)
+    elif action == 'hide':
+        CFG['recap_hide'] = f"{today:%Y-%m}"
+        save_settings(CFG)
+
+
+def recap_banner(past):
+    """12월 홈 위 띠: 결산 보기 / 홈을 결산으로 바꾸기 / 이번 달에는 그만 보기"""
+    today = datetime.date.today()
+    year = recap_year()
+    if today.month != 12 or CFG.get('recap_hide') == f"{today:%Y-%m}" or not (past['연도'] == year).any():
+        return
+    n = int((past['연도'] == year).sum())
+    top = actor_counter(past[past['연도'] == year]).most_common(1)
+    st.markdown(f"""<style>
+    .st-key-recapbar {{ position:relative; overflow:hidden; background:{PLUM}; border-radius:16px; padding:26px 26px 20px; margin-bottom:22px; }}
+    .st-key-recapbar::before {{ content:""; position:absolute; left:0; right:0; top:0; height:14px;
+        background:radial-gradient(circle at 50% 0, #4A2232 10px, transparent 11px) repeat-x; background-size:26px 14px; }}
+    .rb {{ display:flex; align-items:center; gap:22px; }}
+    .rb-y {{ font-family:var(--head-font) !important; font-size:3.2rem; font-weight:800; line-height:1; color:{BLUSH}; letter-spacing:-0.03em; }}
+    .rb-t {{ font-family:var(--head-font) !important; font-size:1.35rem; font-weight:700; color:#fff; }}
+    .rb-s {{ font-size:0.88rem; color:{MIST}; margin-top:3px; }}
+    .st-key-recap_open button {{ background:{GOLD} !important; border:0 !important; }}
+    .st-key-recap_open button p {{ color:{PLUM} !important; font-weight:700; }}
+    .st-key-recapbar button[kind="tertiary"] p {{ color:#E2D3D7 !important; }}
+    .st-key-recap_set button p {{ text-decoration:underline; font-size:0.85rem; }}
+    @media (max-width:640px) {{ .rb-y {{ font-size:2.4rem; }} }}
+    </style>""", unsafe_allow_html=True)
+    with st.container(key="recapbar"):
+        a, b = st.columns([3, 2], vertical_alignment="center")
+        tease = f"올해의 배우상은 누구일까요?" if top else "올해의 숫자를 모았어요."
+        a.markdown(f"<div class='rb'><div class='rb-y'>{year}</div><div><div class='rb-t'>{year} 결산이 나왔어요</div>"
+                   f"<div class='rb-s'>{n}번 막이 올랐어요. {tease}</div></div></div>", unsafe_allow_html=True)
+        with b:
+            c1, c2, c3 = st.columns([1.1, 1.6, 0.4], vertical_alignment="center")
+            c1.button("결산 보기", key="recap_open", on_click=_recap_cb, args=('open',))
+            c2.button("홈을 결산으로 바꾸기", key="recap_set", type="tertiary", on_click=_recap_cb, args=('set',))
+            c3.button("×", key="recap_x", type="tertiary", help="이번 달에는 그만 보기", on_click=_recap_cb, args=('hide',))
+
+
 def home_undecided():
     """아직 표를 안 잡은 공연: 날짜 있는 것(지난 날짜 빼고)은 날짜순, 날짜도 미정인 것은 아래에"""
     today = datetime.date.today()
@@ -1614,8 +2019,12 @@ def page_home(past, df):
     nums = ticket_numbers(df)
     up = df[(df['날짜'] > today) | ((df['날짜'] == today) & ~df['미관람'].astype(bool))]   # 오늘 공연부터
     with st.container(key="secwrap_home"):
-        home_stats(past, df)
         layout = CFG.get('home_layout', '타임라인')
+        if layout == RECAP or st.session_state.get('recap_once'):
+            home_recap(past, df)
+            return
+        recap_banner(past)
+        home_stats(past, df)
         {'회전문': home_revolving, '잔디': home_grass}.get(layout, home_timeline)(past, df, up, nums)
         st.markdown("<div style='height:18px'></div>", unsafe_allow_html=True)
         home_undecided()
@@ -2874,8 +3283,16 @@ def settings_dialog():
         st.toggle("지출 가리기", key="set_hide_money", on_change=_set_cb, args=("hide_money",),
                   help="금액이 들어간 칸·표의 열·그래프를 모두 숨겨요. 기록 탭에서는 가격을 그대로 보여 줘요.")
         st.selectbox("시작할 때 열 화면", PAGES, key="set_start_page", on_change=_set_cb, args=("start_page",))
+        st.markdown(f"""<style>
+        .st-key-set_home_layout div > button:last-child:not(:first-child) {{ background:{PLUM} !important; border-color:{PLUM} !important; }}
+        .st-key-set_home_layout div > button:last-child:not(:first-child) p {{ color:#F3D9A0 !important; font-weight:700; }}
+        .st-key-set_home_layout div > button:last-child:not(:first-child) p::before {{ content:""; display:inline-block; width:7px; height:7px;
+            border-radius:50%; background:{GOLD}; margin-right:7px; vertical-align:middle; }}
+        </style>""", unsafe_allow_html=True)
         st.segmented_control("홈 구성", HOME_LAYOUTS, key="set_home_layout", on_change=_set_cb, args=("home_layout",),
-                             help="타임라인은 지난 관극과 예매한 공연을 한 줄로, 회전문은 요즘 반복해서 보는 작품의 캐스팅 조합을, 잔디는 올해 관극한 날을 칸으로 보여 줘요.")
+                             format_func=layout_label,
+                             help="타임라인은 지난 관극과 예매한 공연을 한 줄로, 회전문은 요즘 반복해서 보는 작품의 캐스팅 조합을, 잔디는 올해 관극한 날을 칸으로 보여 줘요. "
+                                  "결산은 12월에는 올해, 1월부터 11월까지는 지난해를 돌아봐요.")
         st.segmented_control("글자 크기", list(FONTS), key="set_font", on_change=_set_cb, args=("font",))
         st.segmented_control("서체", list(TYPEFACES), key="set_typeface", on_change=_set_cb, args=("typeface",),
                              help="프로그램북은 함렛(제목)과 IBM Plex Sans KR(본문), 고운은 고운바탕과 고운돋움, 기본은 시스템 글꼴이에요.")
