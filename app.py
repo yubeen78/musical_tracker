@@ -1165,6 +1165,8 @@ def ticket_numbers(df):
 def _stub_html(r, n, big):
     if getattr(r, '미정', False):
         status = "<span class='tk-und'>미정</span>"
+    elif getattr(r, '미관람', False) and n <= 0:
+        status = "<span class='tk-und'>못 봄</span>"
     elif n < 0:
         status = "<span class='tk-stamp'>관람</span>"
     elif n == 0:
@@ -1190,12 +1192,20 @@ def _due_html(r):
     return f"<div class='tk-due'>입금 {when.month}/{when.day} {when:%H:%M}까지</div>" if when else ""
 
 
-def hero_ticket(r, nums):
-    """가장 가까운 공연 — 큰 티켓 + 캐스팅보드"""
+def hero_ticket(r, nums, popup=False):
+    """가장 가까운 공연 — 큰 티켓 + 캐스팅보드. popup 이면 달력 창용: 닫기(×)는 오른쪽 위, 고치기는 절취부 아래"""
     n = (r.날짜 - datetime.date.today()).days
     with st.container(key="tkhero"):
+        if popup:
+            with st.container(key="tkd_x"):
+                if st.button("", icon=":material/close:", type="tertiary", key="tkd_close"):
+                    st.rerun()          # 창은 조각(fragment)이라 앱 전체를 다시 그려야 닫힘
         stub, body = st.columns([1, 4])
         stub.markdown(_stub_html(r, n, True), unsafe_allow_html=True)
+        if popup:
+            with stub, st.container(key="tkd_edit"):
+                st.button("고치기", icon=":material/edit:", type="tertiary", key="tkd_edit_btn",
+                          on_click=go, args=('record', int(r.행)))
         with body:
             with st.container(key="tktitle_hero"):
                 link(r.제목, 'title', r.제목, "hero_t")
@@ -1217,8 +1227,9 @@ def hero_ticket(r, nums):
             notes = [html.escape(x) for x in (f"이벤트 {r.이벤트}" if r.이벤트 else '', r.메모) if x]
             st.markdown(_due_html(r) + "".join(f"<div class='tk-note'>{x}</div>" for x in notes)
                         + _fine_html(r, nums), unsafe_allow_html=True)
-            with st.container(key="tkedit_hero"):
-                link(":material/edit: 수정", 'record', int(r.행), "hero_e")
+            if not popup:
+                with st.container(key="tkedit_hero"):
+                    link(":material/edit: 수정", 'record', int(r.행), "hero_e")
 
 
 def mini_ticket(r, key, nums, width=None):
@@ -2058,6 +2069,57 @@ def page_home(past, df):
 # ──────────────────────────────────────────────
 # 페이지: 달력 (+ 월별 정산)
 # ──────────────────────────────────────────────
+def _cal_pick():
+    v = str(st.session_state.get('cal_pick_in') or '')
+    if ':' in v and v.split(':')[0].isdigit():
+        st.session_state['cal_open'] = int(v.split(':')[0])
+        st.session_state['cal_open_n'] = st.session_state.get('cal_open_n', 0) + 1
+
+
+@st.dialog(" ", width="medium")
+def ticket_dialog(row, df, nonce=0):
+    """달력에서 누른 공연 하나를 티켓 모양으로만 띄움 (창 테두리·제목·버튼은 숨김)"""
+    if st.session_state.get('page') != "달력":     # 제목·배우·고치기를 눌러 다른 화면으로 → 창은 조각이라 앱 전체를 다시 그림
+        st.rerun()
+    plans = PLANS['dated']
+    hit = df[df['행'] == row]
+    if hit.empty and plans is not None and len(plans):
+        hit = plans[plans['행'] == row]
+    if hit.empty:
+        st.caption("기록을 찾지 못했어요. 엑셀이 바뀌었으면 새로고침해 주세요.")
+        return
+    r = next(hit.itertuples())
+    ticket_css()
+    st.markdown("""<style>
+    [data-testid="stDialog"] div:has(> section[role="dialog"] .st-key-tkdlg) { width:min(620px, 94vw) !important;
+        max-width:none !important; background:transparent !important; box-shadow:none !important; border:0 !important; }
+    section[role="dialog"]:has(.st-key-tkdlg) { width:min(620px, 94vw) !important; max-width:none !important;
+        background:transparent !important; box-shadow:none !important; border:0 !important; padding:0 !important; }
+    section[role="dialog"]:has(.st-key-tkdlg) > button[aria-label="Close"],
+    section[role="dialog"]:has(.st-key-tkdlg) > h2 { display:none !important; }
+    section[role="dialog"]:has(.st-key-tkdlg) > div { padding:0 !important; margin:0 !important; }
+    .st-key-tkdlg [data-testid="stElementContainer"]:has(span[data-open]) { display:none !important; }
+    [data-testid="stDialog"] div:has(> section[role="dialog"] .st-key-tkdlg)::before,
+    [data-testid="stDialog"] div:has(> section[role="dialog"] .st-key-tkdlg)::after { display:none !important; }
+    .st-key-tkdlg .st-key-tkhero { box-sizing:border-box !important; width:100% !important; max-width:100% !important;
+        box-shadow:0 24px 60px rgba(30, 10, 20, 0.35); }
+    .st-key-tkdlg .st-key-tkboard { box-sizing:border-box !important; max-width:100% !important; }
+    .st-key-tkdlg .st-key-tktitle_hero { padding-right:40px; }
+    .st-key-tkd_x { position:absolute !important; top:12px; right:12px; width:auto !important; z-index:3; }
+    .st-key-tkd_x button { min-height:0; padding:4px; }
+    .st-key-tkd_x button svg, .st-key-tkd_x button span { color:#A79DA1 !important; }
+    .st-key-tkd_x button:hover span { color:#2A2830 !important; }
+    .st-key-tkd_edit { margin-top:14px; align-items:center; }
+    .st-key-tkd_edit button { min-height:0; padding:2px 6px; }
+    .st-key-tkd_edit button p, .st-key-tkd_edit button span { font-size:0.75rem !important; color:#8A7F83 !important; }
+    .st-key-tkd_edit button:hover p, .st-key-tkd_edit button:hover span { color:#2A2830 !important; }
+    </style>""", unsafe_allow_html=True)
+    with st.container(key="tkdlg"):
+        # 같은 공연을 다시 열 때도 새 창으로 뜨게 (내용이 똑같으면 Streamlit 이 예전 창으로 여김)
+        st.markdown(f"<span data-open='{nonce}' style='display:none'></span>", unsafe_allow_html=True)
+        hero_ticket(r, ticket_numbers(df), popup=True)
+
+
 def page_calendar(past, df):
     st.title("관극 달력")
     today = datetime.date.today()
@@ -2115,7 +2177,7 @@ def page_calendar(past, df):
         month_all = month_df
     for r in month_all.itertuples():
         kind = 'und' if r.미정 else 'plan' if r.날짜 > today else 'miss' if r.미관람 else ''
-        by_day[r.날짜.day].append(((f"{r.시간} " if r.시간 else "") + r.제목, kind))
+        by_day[r.날짜.day].append(((f"{r.시간} " if r.시간 else "") + r.제목, kind, int(r.행)))
     cells = []
     first = 6 if CFG.get('week_start') == '일' else 0       # 0 = 월요일 시작, 6 = 일요일 시작
     for week in calendar.Calendar(firstweekday=first).monthdayscalendar(y, m):
@@ -2127,8 +2189,8 @@ def page_calendar(past, df):
                 continue
             color = '#d04848' if wd == 6 else '#3b6fb6' if wd == 5 else '#333'
             is_today = (y, m, d) == (today.year, today.month, today.day)
-            pills = "".join(f"<div class='pill {kind}' title='{html.escape(t)}'>{html.escape(t)}</div>"
-                            for t, kind in by_day.get(d, []))
+            pills = "".join(f"<div class='pill {kind}' data-row='{row}' title='{html.escape(t)}'>{html.escape(t)}</div>"
+                            for t, kind, row in by_day.get(d, []))
             cls = "today" if is_today else ("has" if d in by_day else "")
             tds.append(f"<td class='{cls}'><div class='day' style='color:{color}'>{d}</div>{pills}</td>")
         cells.append("<tr>" + "".join(tds) + "</tr>")
@@ -2142,6 +2204,8 @@ def page_calendar(past, df):
 .mcal td.today {{ outline:2px solid {ACCENT}; outline-offset:-2px; }}
 .mcal td.empty {{ background:#fafafa; }}
 .mcal .day {{ font-size:0.85em; font-weight:700; margin-bottom:2px; }}
+.mcal .pill {{ cursor:pointer; transition:transform .12s; }}
+.mcal .pill:hover {{ transform:translateY(-1px); box-shadow:0 2px 6px rgba(43,22,32,.18); }}
 .mcal .pill {{ background:{ACCENT}; color:white; border-radius:6px; padding:1px 6px; margin-top:2px;
               font-size:0.75em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
 .mcal .pill.plan {{ background:white; color:{ACCENT}; border:1.5px dashed {ACCENT}; }}
@@ -2156,6 +2220,34 @@ def page_calendar(past, df):
 </div>
 <table class='mcal'><tr>{head}</tr>{''.join(cells)}</table>
 """, unsafe_allow_html=True)
+    # 칸 안의 공연을 누르면 티켓 창: HTML 달력이라, 숨긴 입력칸에 '행:시각'을 넣어 앱에 알려 줌
+    # (시각을 붙여서 같은 공연을 다시 눌러도 값이 바뀜)
+    with st.container(key="calpicks"):
+        st.text_input("cal", key="cal_pick_in", on_change=_cal_pick, label_visibility="collapsed")
+    st.markdown("<style>.st-key-calpicks { position:absolute; width:1px; height:1px; overflow:hidden; opacity:0; }</style>",
+                unsafe_allow_html=True)
+    # 리스너는 부모 문서 쪽에 심음: iframe 안에서 단 리스너는 다른 화면에 갔다 오면 iframe 과 함께 죽어 버림
+    run_js('''<script>
+    const D = window.parent.document;
+    if (!D.getElementById('cal-pick-js')) {
+      const sc = D.createElement('script');
+      sc.id = 'cal-pick-js';
+      sc.textContent = `document.addEventListener('click', e => {
+        const p = e.target.closest('.mcal .pill[data-row]');
+        const inp = document.querySelector('.st-key-cal_pick_in input');
+        if (!p || !inp) return;
+        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        inp.focus();
+        set.call(inp, p.dataset.row + ':' + Date.now());
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+        inp.blur();
+      });`;
+      D.head.appendChild(sc);
+    }
+    </script>''', "cal_js")
+    if s.get('cal_open') is not None:
+        ticket_dialog(s.pop('cal_open'), df, s.get('cal_open_n', 0))
 
     with section(f"{m}월의 기록", "cal_list") as opened:
         if opened:
