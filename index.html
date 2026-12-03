@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no" />
+  <title>관극일지</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@stlite/browser@1.13.0/build/stlite.css" />
+  <style>body { margin: 0; background: #fff; }</style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module">
+    import { mount } from "https://cdn.jsdelivr.net/npm/@stlite/browser@1.13.0/build/stlite.js";
+
+    // 설정에서 고른 포인트 색 (앱이 localStorage 에 적어 둠)
+    let accent = "#B5485D";
+    try { accent = localStorage.getItem("kg_accent") || accent; } catch (e) {}
+
+    mount(
+      {
+        entrypoint: "app.py",
+        files: { "app.py": { url: "./app.py" } },
+        requirements: ["openpyxl"],
+        // 엑셀과 설정이 저장되는 폴더. 브라우저의 IndexedDB 에 붙어 있어서 새로고침해도 남음
+        idbfsMountpoints: ["/data"],
+        streamlitConfig: {
+          "theme.base": "light",
+          "theme.primaryColor": accent,
+          "client.toolbarMode": "minimal",
+          "browser.gatherUsageStats": false,
+        },
+      },
+      document.getElementById("root"),
+    );
+  </script>
+</body>
+</html>
