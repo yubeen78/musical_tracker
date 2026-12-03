@@ -1656,7 +1656,10 @@ def page_calendar(past, df):
     s.setdefault('cal_y', today.year)
     s.setdefault('cal_m', today.month)
 
-    years = sorted(set(df['연도']) | {today.year}, reverse=True)
+    plans = PLANS['dated']
+    plan_years = set(plans['연도']) if plans is not None and len(plans) else set()
+    # 내년은 늘 넣어 둠: 12월에 '다음 달'을 누르면 예매가 없어도 1월로 갈 수 있게
+    years = sorted(set(df['연도']) | plan_years | {today.year, today.year + 1}, reverse=True)
     if s.cal_y not in years:
         s.cal_y = today.year
     month_counts = Counter((r.연도, r.월) for r in df.itertuples())
@@ -2651,6 +2654,54 @@ def table_editor(view):
             st.rerun()
 
 
+MEMO_TIME_RE = re.compile(r'(?<![\d:])(?:(?:오전|오후|낮|밤|저녁)\s*)?\d{1,2}\s*(?::\s*\d{2}|시(?!간)(?:\s*(?:\d{1,2}\s*분|반))?)(?![\d:])')
+MEMO_SEPS = ' ·,/|-'
+
+
+def memo_time(memo):
+    """메모에 적힌 공연 시간 하나 → ('19:30', 시간을 뺀 메모). 시간이 없거나 둘 이상이면 None"""
+    found = [m for m in MEMO_TIME_RE.finditer(memo or '') if re.fullmatch(r'\d{2}:\d{2}', parse_time(m.group()))]
+    found = [m for m in found if 10 <= int(parse_time(m.group())[:2]) <= 23]    # 공연 시간처럼 보이는 것만
+    if len({parse_time(m.group()) for m in found}) != 1:
+        return None
+    m = found[0]
+    left, right = memo[:m.start()], memo[m.end():]
+    cut = left[len(left.rstrip(MEMO_SEPS)):] + right[:len(right) - len(right.lstrip(MEMO_SEPS))]
+    left, right = left.rstrip(MEMO_SEPS), right.lstrip(MEMO_SEPS)
+    sep = ' · ' if '·' in cut else ', ' if ',' in cut else ' / ' if '/' in cut else ' '
+    return parse_time(m.group()), sep.join(x for x in (left, right) if x)
+
+
+def memo_time_panel(df):
+    """기록 탭: 메모에 적어 둔 공연 시간을 '공연 시간' 칸으로 옮기기"""
+    rows = []
+    for r in df[(df['시간'] == '') & (df['메모'] != '')].itertuples():
+        hit = memo_time(r.메모)
+        if hit:
+            rows.append((r, *hit))
+    if not rows:
+        return
+    with section(f"메모에 공연 시간이 적힌 기록 {len(rows)}건", "rec_memotime", default=False) as opened:
+        if not opened:
+            return
+        st.caption("메모에서 시간을 읽어 공연 시간 칸으로 옮겨요. 시간이 두 개 이상 적힌 메모는 건드리지 않아요.")
+        strip = st.checkbox("옮긴 시간은 메모에서 지우기", True, key="memotime_strip")
+        preview = pd.DataFrame([{'날짜': r.날짜, '제목': r.제목, '메모': r.메모, '공연 시간': t,
+                                 '남는 메모': rest if strip else r.메모} for r, t, rest in rows])
+        stretch(st.dataframe, preview, hide_index=True, height=min(38 + 35 * len(rows), 420),
+                column_config={'날짜': st.column_config.DateColumn('날짜', format='YYYY-MM-DD')})
+        if st.button(f"{len(rows)}건 옮기기", type="primary", icon=":material/schedule:", key="memotime_go"):
+            changes = [(int(r.행), r.제목, r.날짜, {'시간': t, **({'메모': rest} if strip else {})}) for r, t, rest in rows]
+            try:
+                apply_table_edits(changes)
+                st.session_state['rec_msg'] = f"{len(rows)}건의 공연 시간을 메모에서 옮겼어요."
+                st.rerun()
+            except PermissionError:
+                st.error("저장하지 못했어요. 엑셀을 닫고 다시 눌러 주세요.")
+            except ValueError as e:
+                st.error(str(e))
+
+
 def page_records(past, df):
     st.title("기록")
     alert_box(df)                                   # 입금 마감 (홈 대신 여기서)
@@ -2739,6 +2790,7 @@ def page_records(past, df):
         with section(f"빈칸이 있는 기록 {len(blanks)}건", "rec_blank", default=False) as opened:
             if opened:
                 records_table(blanks.assign(), cols=('날짜', '제목', '배우', '극장'), newest_first=False, key="blank_tbl")
+    memo_time_panel(df)
 
     with section("백업", "rec_backup", default=False) as opened:
         if opened:
