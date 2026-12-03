@@ -2763,6 +2763,17 @@ XL_HELP = {
 }
 
 
+def reset_view(ws, freeze):
+    """엑셀에서 스크롤해 둔 위치(topLeftCell)가 남아 있으면 틀 고정이 그 줄에 걸려 위로 못 올라감 → 맨 위로 초기화"""
+    from openpyxl.worksheet.views import Selection
+    ws.sheet_view.topLeftCell = None
+    ws.sheet_view.pane = None
+    ws.sheet_view.selection = [Selection(activeCell='A1', sqref='A1')]
+    ws.freeze_panes = None
+    ws.freeze_panes = freeze
+    ws.sheet_view.selection[-1].activeCell = ws.sheet_view.selection[-1].sqref = freeze
+
+
 def pretty_excel(data):
     """엑셀 바이트 → 꾸민 엑셀 바이트 (값은 건드리지 않음)"""
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -2786,7 +2797,7 @@ def pretty_excel(data):
         c.alignment = Alignment(horizontal='center', vertical='center')
         c.border = Border(bottom=Side(style='medium', color=hx(ACCENT)))
     ws.row_dimensions[1].height = 24
-    ws.freeze_panes = 'B2'
+    reset_view(ws, 'B2')
     ws.auto_filter.ref = f"A1:{get_column_letter(ws.max_column)}{last}"
     for name, col in head.items():
         letter = get_column_letter(col)
@@ -2855,7 +2866,7 @@ def pretty_excel(data):
                 c.font = Font(bold=True, color='2A2830')
                 c.fill = head_fill
                 c.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True)
-        ss.freeze_panes = 'A2'
+        reset_view(ss, 'A2')
         for letter, w in zip('ABCDEF', (22, 14, 34, 24, 10, 60)):
             ss.column_dimensions[letter].width = w
     # 안내 시트
