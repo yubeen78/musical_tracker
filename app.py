@@ -2774,6 +2774,61 @@ def reset_view(ws, freeze):
     ws.sheet_view.selection[-1].activeCell = ws.sheet_view.selection[-1].sqref = freeze
 
 
+def group_by_year(ws, head, last, line_color):
+    """연도마다 접기(+/−) + 열면 최근 기록이 보이게.
+    각 연도의 첫 줄은 늘 보이고 나머지 줄을 묶음 → 지난 연도는 접힌 채로 열림"""
+    from openpyxl.styles import Border, Side
+    from openpyxl.worksheet.properties import Outline
+    for dim in ws.row_dimensions.values():      # 예전에 내려받은 파일을 다시 올렸을 때 묶음 초기화
+        dim.outlineLevel = 0
+        dim.hidden = False
+    if '관람 날짜' not in head:
+        return
+    col = head['관람 날짜']
+
+    def day(v):
+        if isinstance(v, datetime.datetime):
+            return v.date()
+        if isinstance(v, datetime.date):
+            return v
+        try:
+            return datetime.date.fromisoformat(str(v).strip()[:10])
+        except ValueError:
+            return None
+    days = {r: day(ws.cell(r, col).value) for r in range(2, last + 1)}
+    today = datetime.date.today()
+    # 같은 해가 이어지는 구간 찾기 (날짜 없는 줄은 앞 구간에 붙임)
+    runs, cur = [], None
+    for r in range(2, last + 1):
+        y = days[r].year if days[r] else (cur[0] if cur else None)
+        if cur and y == cur[0]:
+            cur[2] = r
+        else:
+            cur = [y, r, r]
+            runs.append(cur)
+    ws.sheet_properties.outlinePr = Outline(summaryBelow=False, summaryRight=True)
+    past = [d for d in days.values() if d and d <= today]
+    open_from = max(past).year if past else today.year     # 마지막으로 본 공연의 해부터는 펼쳐 둠
+    for y, a, b in runs:
+        if y is None:
+            continue
+        if a > 2:                                  # 해가 바뀌는 줄에 구분선
+            for c in range(1, ws.max_column + 1):
+                cell = ws.cell(a, c)
+                cell.border = Border(top=Side(style='medium', color=line_color), bottom=cell.border.bottom)
+        if b > a:
+            ws.row_dimensions.group(a + 1, b, outline_level=1, hidden=y < open_from)
+    ws.sheet_format.outlineLevelRow = 1
+    # 처음 보이는 위치: 앞으로 볼 첫 공연(없으면 마지막 줄) 조금 위부터
+    upcoming = [r for r, d in days.items() if d and d > today]
+    focus = upcoming[0] if upcoming else last
+    first_open = next((a for y, a, b in runs if y is not None and y >= open_from), 2)
+    top = max(first_open, focus - 12, 2)
+    ws.sheet_view.pane.topLeftCell = f"B{top}"
+    sel = ws.sheet_view.selection[-1]
+    sel.activeCell = sel.sqref = f"B{focus}"
+
+
 def pretty_excel(data):
     """엑셀 바이트 → 꾸민 엑셀 바이트 (값은 건드리지 않음)"""
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -2784,7 +2839,8 @@ def pretty_excel(data):
     wb = load_workbook(io.BytesIO(data))
     ws = wb.worksheets[0]
     head = {str(c.value).strip(): c.column for c in ws[1] if c.value}
-    last = max(ws.max_row, 2)
+    last = max((r for r in range(2, ws.max_row + 1)        # 빈 줄(서식만 남은 줄)은 빼고 실제 기록의 끝
+                if any(c.value not in (None, '') for c in ws[r])), default=2)
     span = last + 1000                                     # 아래로 새로 적을 줄까지
     hx = lambda c: c.lstrip('#').upper()
     thin = Side(style='thin', color='DDD7D9')
@@ -2809,6 +2865,7 @@ def pretty_excel(data):
                 cell.number_format = fmt
             cell.border = Border(bottom=thin)
             cell.alignment = Alignment(vertical='center', horizontal='center' if name in ('관람', '가격') else None)
+    group_by_year(ws, head, last, hx(tint(ACCENT, 0.55)))
     # 고르기 목록 (숨긴 시트)
     if '목록' in wb.sheetnames:
         del wb['목록']
@@ -2880,6 +2937,7 @@ def pretty_excel(data):
     tips = [('기본', '한 줄에 공연 하나. 첫 번째 시트의 맨 윗줄(칸 이름)은 바꾸지 마세요.'),
             ('고르기', '작품·극장·할인·이벤트 칸은 오른쪽 화살표로 지금까지 적은 값에서 고를 수 있어요. 새 값은 그냥 적으면 돼요.'),
             ('색', '앞으로 볼 공연은 연한 색, 미관람은 회색 줄긋기로 보여요.'),
+            ('연도별 접기', '왼쪽의 +/− 단추로 연도마다 접고 펼 수 있어요. 지난 연도는 접힌 채로 열려요. 왼쪽 위 1은 모두 접기, 2는 모두 펼치기예요.'),
             ('앱에 반영', '엑셀에서 고친 뒤 앱의 설정 → 기록 파일 → 다른 엑셀로 바꾸기로 올리면 반영돼요.')]
     for i, (k, v) in enumerate(tips, start=3):
         gs.cell(i, 1, k).font = Font(bold=True)
@@ -2894,13 +2952,20 @@ def pretty_excel(data):
     return out.getvalue()
 
 
-def excel_bytes():
-    with open(EXCEL_PATH, 'rb') as f:
+@st.cache_data(max_entries=1, show_spinner=False)
+def _pretty_cached(path, mtime, size, accent):
+    """기록 파일이나 포인트 색이 바뀔 때만 다시 꾸밈 (매 화면마다 꾸미면 웹 버전이 느려짐)"""
+    with open(path, 'rb') as f:
         data = f.read()
     try:
         return pretty_excel(data)
     except Exception:          # 꾸미다 실패해도 원본은 받을 수 있게
         return data
+
+
+def excel_bytes():
+    s = os.stat(EXCEL_PATH)
+    return _pretty_cached(EXCEL_PATH, s.st_mtime, s.st_size, ACCENT)
 
 
 def _exported():
