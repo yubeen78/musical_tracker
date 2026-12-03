@@ -72,7 +72,7 @@ HOME_SECTIONS = {'rate': '별점을 기다리는 공연', 'undecided': '미정 �
                  'top': '많이 본 작품과 배우, 극장'}
 DEFAULTS = {'hide_money': False, 'start_page': "홈", 'font': '보통', 'typeface': '프로그램북', 'home_layout': '타임라인', 'accent': '로즈', 'due_days': 14,
             'week_start': '월', 'top_n': 10, 'last_export': '', 'recap_hide': '', 'excel_name': '', 'excel_since': '',
-            'rate_n': 8,
+
             'open': {'due': True, 'upcoming': False, 'onthisday': True, 'years': False, 'top': True,
                      'rate': True, 'undecided': True}}
 CFG = {}
@@ -1292,6 +1292,8 @@ def _rate_bridge(bridge):
         row, title, date = target
         try:
             apply_table_edits([(row, title, date, {'별점': v})])
+            if wkey.startswith('home_star'):              # 홈 목록에서는 줄이 바로 사라지니 무엇을 저장했는지 알려 줌
+                s['toast'] = f"'{title}' {date:%m.%d} " + (f"★ {v:g} 저장했어요" if v else "별점을 지웠어요")
         except PermissionError:
             s['review_err'] = "저장하지 못했어요. 엑셀을 닫고 다시 눌러 주세요."
         except ValueError as e:
@@ -2229,14 +2231,16 @@ def recap_banner(past):
             c3.button("×", key="recap_x", type="tertiary", help="이번 달에는 그만 보기", on_click=_recap_cb, args=('hide',))
 
 
+RATE_SHOW = 8         # 홈에 한 번에 보여 줄 개수
+
+
 def home_rate():
-    """최근 3주 안에 본 공연 중 별점이 없는 것: 별을 누르면 바로 저장"""
+    """본 공연 중 별점이 없는 것, 최근 것부터 8개. 별을 누르면 바로 저장되고 빈자리는 다음(더 예전) 공연이 채움"""
     df = PLANS.get('seen')
     if df is None or df.empty:
         return
     today = datetime.date.today()
-    todo = df[(df['날짜'] <= today) & (df['날짜'] >= today - datetime.timedelta(days=21))
-              & ~df['미관람'].astype(bool) & df['별점'].isna()].sort_values('날짜', ascending=False)
+    todo = df[(df['날짜'] <= today) & ~df['미관람'].astype(bool) & df['별점'].isna()].sort_values('날짜', ascending=False)
     if todo.empty:
         return
     if err := st.session_state.pop('review_err', None):
@@ -2245,7 +2249,7 @@ def home_rate():
         if not opened:
             return
         rate_bridge("rate_bridge")
-        n_show = int(CFG.get('rate_n', 8)) or len(todo)
+        n_show = RATE_SHOW
         cols = st.columns(2)
         for i, r in enumerate(todo.head(n_show).itertuples()):
             with cols[i % 2]:
@@ -3964,8 +3968,7 @@ def _set_open_cb(sec):
 
 def _init_setting_keys():
     s = st.session_state
-    for name in ('hide_money', 'start_page', 'home_layout', 'font', 'typeface', 'accent', 'due_days', 'week_start', 'top_n',
-                 'rate_n'):
+    for name in ('hide_money', 'start_page', 'home_layout', 'font', 'typeface', 'accent', 'due_days', 'week_start', 'top_n'):
         s.setdefault(f"set_{name}", CFG[name])
     for sec in HOME_SECTIONS:
         s.setdefault(f"set_open_{sec}", CFG['open'].get(sec, True))
@@ -4008,9 +4011,6 @@ def settings_dialog():
                              args=("week_start",), format_func=lambda v: f"{v}요일")
         st.select_slider("입금 마감 알림", options=[1, 3, 7, 14, 30], key="set_due_days", on_change=_set_cb,
                          args=("due_days",), format_func=lambda d: f"{d}일 전부터")
-        st.segmented_control("별점을 기다리는 공연", [4, 8, 12, 0], key="set_rate_n", on_change=_set_cb,
-                             args=("rate_n",), format_func=lambda n: "전부" if n == 0 else f"{n}개",
-                             help="홈에 한 번에 보여 줄 개수예요. 최근 3주 안에 본 공연 중 별점이 없는 것만 나와요.")
     st.divider()
     st.markdown("##### 홈에서 처음부터 펼쳐 둘 칸")
     cols = st.columns(4)
