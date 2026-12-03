@@ -19,7 +19,7 @@
     mount(
       {
         entrypoint: "app.py",
-        files: { "app.py": { url: "./app.py" } },
+        files: { "app.py": { url: "./app.py?v=" + Date.now() } },   // 매번 새 app.py 를 받도록 (캐시 무시)
         requirements: ["openpyxl"],
         // 엑셀과 설정이 저장되는 폴더. 브라우저의 IndexedDB 에 붙어 있어서 새로고침해도 남음
         idbfsMountpoints: ["/data"],
