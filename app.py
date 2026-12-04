@@ -815,6 +815,27 @@ def link(label, kind, value, key, help_text=None):
     st.button(label, key=key, type="tertiary", on_click=go, args=(kind, value), help=help_text)
 
 
+TK_NAV_KEYS = ('page', 'explore', 'pick_title', 'pick_actor', 'pick_theater', 'cal_y', 'cal_m', 'stat_year', 'edit_row')
+
+
+def open_ticket(row):
+    """공연 하나를 티켓 창으로 띄우기 (다음 실행에서 main 이 창을 그림). 지금 보던 화면을 기억해 두고,
+    창 안에서 제목·배우·고치기를 눌러 화면이 바뀌면 창을 닫고 앱 전체를 다시 그림"""
+    s = st.session_state
+    s['tk_open'], s['tk_open_n'] = int(row), s.get('tk_open_n', 0) + 1
+    s['tk_nav'] = tuple(s.get(k) for k in TK_NAV_KEYS)
+
+
+def tk_link(label, row, key, help_text=None):
+    """누르면 그 공연의 티켓 창이 뜨는 글자 버튼"""
+    st.button(label, key=key, type="tertiary", on_click=open_ticket, args=(int(row),), help=help_text)
+
+
+def tk_attr(row):
+    """HTML 덩어리에 붙이면 누를 때 티켓 창이 뜸 (nav_bridge 가 받음)"""
+    return f" data-nav-k='ticket' data-nav-v='{int(row)}' style='cursor:pointer'"
+
+
 # ──────────────────────────────────────────────
 # 화면 공통 도구
 # ──────────────────────────────────────────────
@@ -1142,18 +1163,18 @@ def ticket_css():
     {sel} [data-testid="stColumn"]:first-child > div {{ width:100%; }}
     {sel} [data-testid="stColumn"]:last-child {{ flex:1 1 auto !important; min-width:0 !important;
         width:auto !important; padding-left:{pad + 4}px; }}"""
-    st.markdown(f"""<style>{shape('.st-key-tkhero', HERO_PAD, HERO_STUB, 14, 20, '0.55rem')}
+    st.markdown(f"""<style>{shape('[class*="st-key-tkhero"]', HERO_PAD, HERO_STUB, 14, 20, '0.55rem')}
     {shape('[class*="st-key-tkmini_"]', MINI_PAD, MINI_STUB, 10, 14, '0.2rem')}
     .tk-stub {{ display:flex; flex-direction:column; align-items:center; text-align:center; line-height:1.15; }}
     .tk-mon, .tk-wd, .tk-dd {{ font-size:0.75rem; color:{SUB}; }}
     .tk-day {{ font-family:var(--head-font) !important; font-weight:600; color:{INK}; font-variant-numeric:tabular-nums;
                letter-spacing:-0.02em; line-height:1; margin:5px 0 4px; }}
-    .st-key-tkhero .tk-day {{ font-size:3.3rem; }}
+    [class*="st-key-tkhero"] .tk-day {{ font-size:3.3rem; }}
     [class*="st-key-tkmini_"] .tk-day {{ font-size:1.6rem; margin:3px 0 2px; }}
     .tk-today {{ margin-top:10px; font-size:0.78rem; font-weight:600; color:{ACCENT}; display:flex; align-items:center; gap:5px; }}
     .tk-today::before {{ content:""; width:6px; height:6px; border-radius:50%; background:{ACCENT}; }}
     [class*="st-key-tkmini_"] .tk-today {{ margin-top:4px; }}
-    .st-key-tkhero .tk-dd {{ margin-top:12px; }}
+    [class*="st-key-tkhero"] .tk-dd {{ margin-top:12px; }}
     .tk-fields {{ display:flex; flex-wrap:wrap; column-gap:34px; row-gap:8px; margin:4px 0 14px; }}
     .tk-fields span {{ display:block; font-size:0.75rem; color:{SUB}; margin-bottom:1px; }}
     .tk-fields b {{ font-weight:500; color:{INK}; }}
@@ -1184,30 +1205,30 @@ def ticket_css():
     [class*="st-key-tktitle"] button p {{ font-family:var(--head-font) !important; font-weight:700; color:{INK} !important;
         text-align:left; letter-spacing:-0.01em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }}
     [class*="st-key-tktitle"] button {{ max-width:100%; }}
-    .st-key-tktitle_hero button p {{ font-size:1.75rem; }}
+    [class*="st-key-tktitle_hero"] button p {{ font-size:1.75rem; }}
     [class*="st-key-tktitle_m"] button p {{ font-size:1.02rem; }}
     [class*="st-key-tktitle"] button:hover p {{ color:{ACCENT} !important; }}
     [class*="st-key-tkedit"] button p {{ font-size:0.78rem; color:{SUB} !important; }}
     [class*="st-key-tkedit"] button:hover p {{ color:{ACCENT} !important; }}
     /* 캐스팅보드: 연한 판 위의 흰 아크릴 명패 (누르면 배우 화면) */
-    .st-key-tkboard {{ background:#F5F2F3; border-radius:8px; padding:10px; }}
-    .st-key-tkboard [role="radiogroup"] {{ flex-wrap:nowrap !important; overflow-x:auto; overflow-y:hidden; gap:8px;
+    [class*="st-key-tkboard"] {{ background:#F5F2F3; border-radius:8px; padding:10px; }}
+    [class*="st-key-tkboard"] [role="radiogroup"] {{ flex-wrap:nowrap !important; overflow-x:auto; overflow-y:hidden; gap:8px;
         scrollbar-width:thin; scrollbar-color:transparent transparent; }}
     /* 스크롤 막대는 명패 판에 마우스를 올렸을 때만 (자리는 늘 비워 둬서 올려도 판이 출렁이지 않음) */
-    .st-key-tkboard:hover [role="radiogroup"] {{ scrollbar-color:#D9D3D5 transparent; }}
-    .st-key-tkboard [role="radiogroup"] > button {{ flex-shrink:0; background:#fff; border:1px solid #E6E0E2;
+    [class*="st-key-tkboard"]:hover [role="radiogroup"] {{ scrollbar-color:#D9D3D5 transparent; }}
+    [class*="st-key-tkboard"] [role="radiogroup"] > button {{ flex-shrink:0; background:#fff; border:1px solid #E6E0E2;
         border-radius:4px; padding:7px 16px; min-height:0; box-shadow:none; }}
-    .st-key-tkboard [role="radiogroup"] > button p {{ font-family:var(--head-font) !important; font-weight:600;
+    [class*="st-key-tkboard"] [role="radiogroup"] > button p {{ font-family:var(--head-font) !important; font-weight:600;
         font-size:1rem; color:{INK}; white-space:nowrap; }}
-    .st-key-tkboard [role="radiogroup"] > button:hover {{ border-color:{ACCENT}; }}
-    .st-key-tkboard [role="radiogroup"] > button:hover p {{ color:{ACCENT}; }}
+    [class*="st-key-tkboard"] [role="radiogroup"] > button:hover {{ border-color:{ACCENT}; }}
+    [class*="st-key-tkboard"] [role="radiogroup"] > button:hover p {{ color:{ACCENT}; }}
     /* 폰처럼 좁은 화면: 큰 티켓의 절취부를 줄임 */
     @media (max-width:640px) {{
-        .st-key-tkhero [data-testid="stColumn"]:first-child {{ flex-basis:72px !important; width:72px !important;
+        [class*="st-key-tkhero"] [data-testid="stColumn"]:first-child {{ flex-basis:72px !important; width:72px !important;
             min-width:72px !important; }}
-        .st-key-tkhero::before, .st-key-tkhero::after {{ left:{HERO_PAD + 72 - 10}px; }}
-        .st-key-tkhero .tk-day {{ font-size:2.3rem; }}
-        .st-key-tkhero [data-testid="stColumn"]:last-child {{ padding-left:14px; }}
+        [class*="st-key-tkhero"]::before, [class*="st-key-tkhero"]::after {{ left:{HERO_PAD + 72 - 10}px; }}
+        [class*="st-key-tkhero"] .tk-day {{ font-size:2.3rem; }}
+        [class*="st-key-tkhero"] [data-testid="stColumn"]:last-child {{ padding-left:14px; }}
     }}
     .home-h {{ font-family:var(--head-font) !important; font-size:1.2rem; font-weight:700; color:{INK}; margin:0 0 10px; }}
     </style>""", unsafe_allow_html=True)
@@ -1396,7 +1417,8 @@ def _due_html(r):
 def hero_ticket(r, nums, popup=False):
     """가장 가까운 공연 — 큰 티켓 + 캐스팅보드. popup 이면 달력 창용: 닫기(×)는 오른쪽 위, 고치기는 절취부 아래"""
     n = (r.날짜 - datetime.date.today()).days
-    with st.container(key="tkhero"):
+    sfx = "_d" if popup else ""            # 홈의 큰 티켓과 창 속 티켓이 한 화면에 같이 있을 수 있어서 이름을 나눔
+    with st.container(key="tkhero" + sfx):
         if popup:
             with st.container(key="tkd_x"):
                 if st.button("", icon=":material/close:", type="tertiary", key="tkd_close"):
@@ -1408,8 +1430,8 @@ def hero_ticket(r, nums, popup=False):
                 st.button("고치기", icon=":material/edit:", type="tertiary", key="tkd_edit_btn",
                           on_click=go, args=('record', int(r.행)))
         with body:
-            with st.container(key="tktitle_hero"):
-                link(r.제목, 'title', r.제목, "hero_t")
+            with st.container(key="tktitle_hero" + sfx):
+                link(r.제목, 'title', r.제목, "hero_t" + sfx)
             fields = []
             if r.시간:
                 fields.append(f"<div><span>시간</span><b class='seat'>{html.escape(r.시간)}</b></div>")
@@ -1423,8 +1445,8 @@ def hero_ticket(r, nums, popup=False):
             if fields:
                 st.markdown(f"<div class='tk-fields'>{''.join(fields)}</div>", unsafe_allow_html=True)
             if r.배우목록:
-                with st.container(key="tkboard"):
-                    chips(r.배우목록, 'actor', "hero_c")
+                with st.container(key="tkboard" + sfx):
+                    chips(r.배우목록, 'actor', "hero_c" + sfx)
             if popup and can_review(r):                  # 본 공연: 티켓 안에서 바로 별점과 한 줄 감상
                 with st.container(key="tkd_review"):
                     s1, s2 = st.columns([1.35, 2], vertical_alignment="center")
@@ -1450,17 +1472,18 @@ def mini_ticket(r, key, nums, width=None):
     n = (r.날짜 - datetime.date.today()).days
     kind = 'u' if getattr(r, '미정', False) else 'p' if n < 0 else 't' if n == 0 else 'f'
     kw = dict(width=width) if width else {}
+    nav_bridge()
     with container(key=f"tkmini_{kind}{key}", **kw):
         stub, body = st.columns([1, 3])
-        stub.markdown(_stub_html(r, n, False), unsafe_allow_html=True)
+        stub.markdown(f"<div{tk_attr(r.행)}>{_stub_html(r, n, False)}</div>", unsafe_allow_html=True)
         with body:
             with st.container(key=f"tktitle_m{key}"):
                 link(r.제목, 'title', r.제목, key + "_t")
             place = ((f"<b class='tm'>{html.escape(r.시간)}</b>" if r.시간 else "") + html.escape(r.극장 or '')
                      + (f"<b>{html.escape(r.자리)}</b>" if r.자리 else ""))
-            st.markdown((f"<div class='tk-place'>{place}</div>" if place else "")
+            st.markdown(f"<div{tk_attr(r.행)}>" + (f"<div class='tk-place'>{place}</div>" if place else "")
                         + (f"<div class='tk-cast'>{html.escape(short_cast(r.배우목록))}</div>" if r.배우목록 else "")
-                        + (_due_html(r) if n >= 0 else "") + _fine_html(r, nums), unsafe_allow_html=True)
+                        + (_due_html(r) if n >= 0 else "") + _fine_html(r, nums) + "</div>", unsafe_allow_html=True)
 
 
 def stat_row(items):
@@ -1571,14 +1594,14 @@ def around_this_time(past):
         st.markdown("<div class='home-h'>이맘때의 관극</div>", unsafe_allow_html=True)
         for r in hits.head(6).itertuples():
             with st.container(key=f"atl_{r.행}"):
-                link(f"**{today.year - r.연도}년 전**\u2002{r.날짜.month}/{r.날짜.day}\u2002{r.제목}"
-                     + (f" ({short_cast(r.배우목록, 2)})" if r.배우목록 else ""), 'title', r.제목, f"atlgo_{r.행}")
+                tk_link(f"**{today.year - r.연도}년 전**\u2002{r.날짜.month}/{r.날짜.day}\u2002{r.제목}"
+                        + (f" ({short_cast(r.배우목록, 2)})" if r.배우목록 else ""), r.행, f"atlgo_{r.행}")
     else:
         month = past[(past['연도'] == today.year) & (past['날짜'].map(lambda d: d.month) == today.month)]
         st.markdown(f"<div class='home-h'>{today.month}월의 관극 {len(month)}회</div>", unsafe_allow_html=True)
         for r in month.iloc[::-1].head(6).itertuples():
             with st.container(key=f"atl_{r.행}"):
-                link(f"{r.날짜.month}/{r.날짜.day}\u2002{r.제목}", 'title', r.제목, f"atlgo_{r.행}")
+                tk_link(f"{r.날짜.month}/{r.날짜.day}\u2002{r.제목}", r.행, f"atlgo_{r.행}")
 
 
 def home_timeline(past, df, up, nums):
@@ -1727,11 +1750,12 @@ def home_revolving(past, df, up, nums):
 # ──────────────────────────────────────────────
 def grass(df, year):
     today = datetime.date.today()
+    nav_bridge()
     live = df[~df['미관람'].astype(bool)]
     by_day = defaultdict(list)
     for r in live.itertuples():
         if r.날짜.year == year:
-            by_day[r.날짜].append(r.제목)
+            by_day[r.날짜].append((r.제목, int(r.행)))
     start = datetime.date(year, 1, 1)
     start -= datetime.timedelta(days=start.weekday())
     cols, months, d, w, last_m = [], [], start, 0, 0
@@ -1739,7 +1763,8 @@ def grass(df, year):
         cells = []
         for i in range(7):
             day = d + datetime.timedelta(days=i)
-            titles = by_day.get(day, [])
+            hits = by_day.get(day, [])
+            titles = [t for t, _ in hits]
             if day.year != year:
                 cls = 'o'
             elif day > today and titles:
@@ -1751,7 +1776,8 @@ def grass(df, year):
             if day == today:
                 cls += ' t'
             tip = f"{day.month}/{day.day} " + ", ".join(titles) if titles else f"{day.month}/{day.day}"
-            cells.append(f"<i class='{cls}' title='{html.escape(tip)}'></i>")
+            click = tk_attr(hits[0][1]) if hits and day.year == year else ""     # 하루 두 편이면 먼저 본 공연
+            cells.append(f"<i class='{cls}' title='{html.escape(tip)}'{click}></i>")
         m = (d + datetime.timedelta(days=6)).month if (d + datetime.timedelta(days=6)).year == year else 12
         if m != last_m:
             months.append(f"<span style='left:{w * 16}px'>{m}월</span>")
@@ -2249,14 +2275,18 @@ def home_rate():
         if not opened:
             return
         rate_bridge("rate_bridge")
+        nav_bridge()
+        st.markdown(f"<style>.rt-line {{ cursor:pointer; }} .rt-line:hover {{ color:{ACCENT}; }}</style>",
+                    unsafe_allow_html=True)
         n_show = RATE_SHOW
         cols = st.columns(2)
         for i, r in enumerate(todo.head(n_show).itertuples()):
             with cols[i % 2]:
                 a, b = st.columns([3, 2], vertical_alignment="center")
-                a.markdown(f"**{r.날짜:%m.%d}** ({WEEKDAYS[r.날짜.weekday()]}) {html.escape(r.제목)}"
-                           + (f" <span style='color:{SUB}'>{html.escape(short_cast(r.배우목록, 2))}</span>" if r.배우목록 else ""),
-                           unsafe_allow_html=True)
+                a.markdown(f"<div class='rt-line'{tk_attr(r.행)[:-len(" style='cursor:pointer'")]}>"
+                           f"<b>{r.날짜:%m.%d}</b> ({WEEKDAYS[r.날짜.weekday()]}) {html.escape(r.제목)}"
+                           + (f" <span style='color:{SUB}'>{html.escape(short_cast(r.배우목록, 2))}</span>" if r.배우목록 else "")
+                           + "</div>", unsafe_allow_html=True)
                 with b:
                     star_input(r, "home_star")
 
@@ -2278,8 +2308,12 @@ def home_undecided():
         cols = st.columns(2)
         for i, (when, r) in enumerate(rows):
             with cols[i % 2]:
-                link(f"**{when}**  {r.제목}" + (f", {r.극장}" if r.극장 else ""), 'record', int(r.행),
-                     f"und_{r.행}", help_text="누르면 기록 탭에서 고쳐요. 표를 잡으면 상태를 '예매·관람'으로 바꿔 주세요.")
+                label = f"**{when}**  {r.제목}" + (f", {r.극장}" if r.극장 else "")
+                if when == "날짜 미정":                  # 날짜가 없으면 티켓을 그릴 수 없어서 바로 고치기로
+                    link(label, 'record', int(r.행), f"und_{r.행}",
+                         help_text="누르면 기록 탭에서 고쳐요. 표를 잡으면 상태를 '예매·관람'으로 바꿔 주세요.")
+                else:
+                    tk_link(label, r.행, f"und_{r.행}")
 
 
 def page_home(past, df):
@@ -2309,7 +2343,7 @@ def page_home(past, df):
                 with right:
                     st.markdown("**최근 관람**")
                     for r in past.tail(6).iloc[::-1].itertuples():
-                        link(f"**{r.날짜:%m.%d}** {r.제목}", 'title', r.제목, f"recent_{r.행}", help_text=r.극장 or None)
+                        tk_link(f"**{r.날짜:%m.%d}** {r.제목}", r.행, f"recent_{r.행}", help_text=r.극장 or None)
 
         with section("많이 본 작품과 배우, 극장", "top") as opened:
             if opened:
@@ -2332,14 +2366,14 @@ def page_home(past, df):
 def _cal_pick():
     v = str(st.session_state.get('cal_pick_in') or '')
     if ':' in v and v.split(':')[0].isdigit():
-        st.session_state['cal_open'] = int(v.split(':')[0])
-        st.session_state['cal_open_n'] = st.session_state.get('cal_open_n', 0) + 1
+        open_ticket(int(v.split(':')[0]))
 
 
 @st.dialog(" ", width="medium")
 def ticket_dialog(row, df, nonce=0):
-    """달력에서 누른 공연 하나를 티켓 모양으로만 띄움 (창 테두리·제목·버튼은 숨김)"""
-    if st.session_state.get('page') != "달력":     # 제목·배우·고치기를 눌러 다른 화면으로 → 창은 조각이라 앱 전체를 다시 그림
+    """누른 공연 하나를 티켓 모양으로만 띄움 (창 테두리·제목·버튼은 숨김). 달력·홈·통계 어디서든 open_ticket 으로"""
+    s = st.session_state
+    if tuple(s.get(k) for k in TK_NAV_KEYS) != s.get('tk_nav'):   # 제목·배우·고치기를 눌러 화면이 바뀜 → 창은 조각이라 앱 전체를 다시 그림
         st.rerun()
     plans = PLANS['dated']
     hit = df[df['행'] == row]
@@ -2374,10 +2408,10 @@ def ticket_dialog(row, df, nonce=0):
         display:none !important; }   /* <style> 만 든 칸이 차지하던 틈 (숨겨도 스타일은 그대로 적용됨) */
     [data-testid="stDialog"] div:has(> section[role="dialog"] .st-key-tkdlg)::before,
     [data-testid="stDialog"] div:has(> section[role="dialog"] .st-key-tkdlg)::after { display:none !important; }
-    .st-key-tkdlg .st-key-tkhero { box-sizing:border-box !important; width:100% !important; max-width:100% !important;
+    .st-key-tkdlg [class*="st-key-tkhero"] { box-sizing:border-box !important; width:100% !important; max-width:100% !important;
         box-shadow:0 10px 36px rgba(30, 10, 20, 0.22); }
-    .st-key-tkdlg .st-key-tkboard { box-sizing:border-box !important; max-width:100% !important; }
-    .st-key-tkdlg .st-key-tktitle_hero { padding-right:40px; }
+    .st-key-tkdlg [class*="st-key-tkboard"] { box-sizing:border-box !important; max-width:100% !important; }
+    .st-key-tkdlg [class*="st-key-tktitle_hero"] { padding-right:40px; }
     .st-key-tkd_x { position:absolute !important; top:12px; right:12px; width:auto !important; z-index:3; }
     /* 별점 줄은 티켓 절취부 규칙(첫 칸 고정 폭, 점선)을 받지 않게 */
     .st-key-tkd_review [data-testid="stColumn"]:first-child { flex:0 0 auto !important; width:auto !important;
@@ -2546,8 +2580,6 @@ def page_calendar(past, df):
       D.head.appendChild(sc);
     }
     </script>''', "cal_js")
-    if s.get('cal_open') is not None:
-        ticket_dialog(s.pop('cal_open'), df, s.get('cal_open_n', 0))
 
     with section(f"{m}월의 기록", "cal_list") as opened:
         if opened:
@@ -2997,8 +3029,128 @@ def avg_rating_by(rated, key_fn, min_n):
     return sorted(out, key=lambda x: (-x[1], x[0]))
 
 
+def rating_rank(rated, key_fn, min_n):
+    """[(이름, 평균, 별점 준 횟수)] 평균 높은 순 → 같으면 많이 본 순"""
+    acc = defaultdict(list)
+    for r in rated.itertuples():
+        for k in key_fn(r):
+            acc[k].append(float(r.별점))
+    out = [(k, sum(v) / len(v), len(v)) for k, v in acc.items() if len(v) >= min_n]
+    return sorted(out, key=lambda x: (-round(x[1], 2), -x[2], x[0]))
+
+
+def star_meter(v, size=14):
+    """다섯 개 별 위에 금색을 점수만큼만 덮음 (4.7 → 94%). 별 그림은 RATING_CSS 의 .smeter 에 있음"""
+    bs = f"background-size:{size + 2}px {size}px"
+    return (f"<span class='smeter' style='width:{(size + 2) * 5}px;height:{size}px;{bs}'>"
+            f"<span style='width:{max(0, min(5, v)) / 5 * 100:.1f}%;{bs}'></span></span>")
+
+
+RATING_CSS = """<style>
+.smeter { position:relative; display:inline-block; background-repeat:repeat-x; vertical-align:-2px;
+          background-image:url("%(star_e)s"); }
+.smeter > span { position:absolute; left:0; top:0; height:100%%; background-repeat:repeat-x;
+                 background-image:url("%(star_g)s"); }
+.rsum { display:flex; gap:28px; align-items:center; padding:18px 22px; border-radius:14px; background:%(bg)s; }
+.rsum .big { font-family:var(--head-font); font-size:3.4em; font-weight:700; line-height:1; color:%(ink)s; }
+.rsum .sub { color:%(sub)s; font-size:0.85em; margin-top:6px; }
+.rsum .facts { display:flex; gap:22px; margin-top:12px; font-size:0.85em; color:%(sub)s; }
+.rsum .facts b { display:block; color:%(ink)s; font-size:1.25em; }
+.rdist { flex:1; display:flex; flex-direction:column; gap:3px; min-width:0; }
+.rdist .r { display:grid; grid-template-columns:2.2em 1fr 2.2em; gap:8px; align-items:center; font-size:0.8em; color:%(sub)s; }
+.rdist .r .bar { height:9px; border-radius:5px; background:%(track)s; overflow:hidden; }
+.rdist .r .bar > i { display:block; height:100%%; border-radius:5px; background:%(gold)s; }
+.rdist .r .n { text-align:right; color:%(ink)s; font-weight:600; }
+.rdist .r.zero .n { color:%(perf)s; font-weight:400; }
+.rk { display:flex; flex-direction:column; }
+.rk .row { display:grid; grid-template-columns:1.8em minmax(0,1fr) auto 2.4em 3em; gap:10px; align-items:center;
+           padding:7px 10px; border-radius:9px; cursor:pointer; transition:background .12s; }
+.rk .row:hover { background:%(hover)s; }
+.rk .row + .row { border-top:1px solid #F2EEEF; }
+.rk .row:hover, .rk .row:hover + .row { border-top-color:transparent; }
+.rk .no { color:%(sub)s; font-size:0.85em; text-align:right; font-variant-numeric:tabular-nums; }
+.rk .row.m1 .no, .rk .row.m2 .no, .rk .row.m3 .no { color:%(gold_d)s; font-weight:700; }
+.rk .nm { color:%(ink)s; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.rk .v { font-weight:700; color:%(ink)s; text-align:right; font-variant-numeric:tabular-nums; }
+.rk .c { color:%(sub)s; font-size:0.8em; text-align:right; }
+.ryears { display:flex; gap:10px; flex-wrap:wrap; }
+.ryears .y { padding:10px 14px; border-radius:10px; border:1px solid #EFEAEC; cursor:pointer; min-width:96px; }
+.ryears .y:hover { background:%(hover)s; }
+.ryears .y .yy { color:%(sub)s; font-size:0.8em; }
+.ryears .y .vv { font-weight:700; font-size:1.25em; color:%(ink)s; margin:2px 0 3px; }
+</style>"""
+
+
+def rating_css():
+    return RATING_CSS % dict(bg='#FAF7F8', ink=INK, sub=SUB, perf=PERF, track='#EDE8EA',
+                             gold=ACCENT, gold_d=ACCENT, hover=tint(ACCENT, 0.93),
+                             star_e=star_svg(RATE_EMPTY), star_g=star_svg(RATE_GOLD))
+
+
+def rank_html(items, kind, unit="회"):
+    """별점 순위 목록. 줄을 누르면 그 작품·배우 화면으로 (nav_bridge 가 받음). 같은 점수는 같은 등수"""
+    rows, rank, prev = [], 0, None
+    for i, (name, v, n) in enumerate(items, 1):
+        if round(v, 2) != prev:
+            rank, prev = i, round(v, 2)
+        nm = html.escape(str(name))
+        rows.append(f"<div class='row m{rank}' data-nav-k='{kind}' data-nav-v='{nm}' title='{nm}'>"
+                    f"<span class='no'>{rank}</span><span class='nm'>{nm}</span>{star_meter(v)}"
+                    f"<span class='v'>{v:.1f}</span><span class='c'>{n}{unit}</span></div>")
+    return "<div class='rk'>" + "".join(rows) + "</div>"
+
+
+_NAV = {'done': False}
+
+
+def _nav_pick():
+    v = str(st.session_state.get('nav_pick_in') or '')
+    parts = v.split('|')
+    if len(parts) >= 3 and parts[0] == 'ticket' and parts[1].isdigit():
+        open_ticket(int(parts[1]))
+    elif len(parts) >= 3 and parts[0] in ('title', 'actor', 'theater', 'year'):
+        go(parts[0], '|'.join(parts[1:-1]))
+
+
+def nav_bridge():
+    """HTML 로 그린 목록의 줄을 누르면 화면 이동: 숨긴 입력칸에 '종류|이름|시각'을 넣어 앱에 알려 줌 (한 화면에 한 번만)"""
+    if _NAV['done']:
+        return
+    _NAV['done'] = True
+    box = st.container(key="navpicks")          # 입력칸·스타일·스크립트를 화면 밖 한 칸에 몰아서, 목록 위에 빈 줄이 안 생기게
+    box.text_input("nav", key="nav_pick_in", on_change=_nav_pick, label_visibility="collapsed")
+    box.markdown("<style>.st-key-navpicks { position:fixed !important; top:0; left:0; width:1px !important; height:1px;"
+                 " overflow:hidden; opacity:0; pointer-events:none; }</style>", unsafe_allow_html=True)
+    with box:
+        _nav_js()
+
+
+def _nav_js():
+    run_js('''<script>
+    const D = window.parent.document;
+    if (!D.getElementById('nav-pick-js')) {
+      const sc = D.createElement('script');
+      sc.id = 'nav-pick-js';
+      sc.textContent = `document.addEventListener('click', e => {
+        const p = e.target.closest('[data-nav-k]');
+        const inp = document.querySelector('.st-key-nav_pick_in input');
+        if (!p || !inp) return;
+        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        const se = document.scrollingElement, keep = se.scrollTop;
+        inp.focus({ preventScroll: true });
+        set.call(inp, p.dataset.navK + '|' + p.dataset.navV + '|' + Date.now());
+        inp.dispatchEvent(new Event('input', { bubbles: true }));
+        inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+        inp.blur();
+        se.scrollTop = keep;
+      });`;
+      D.head.appendChild(sc);
+    }
+    </script>''', "nav_js")
+
+
 def rating_section(sub, year, key):
-    """통계의 '별점' 칸: 평균·분포·별점 높은 작품/배우"""
+    """통계의 '별점' 칸: 요약 카드(평균·별·분포) → 별점 높은 작품/배우 순위 → (전체일 때) 연도별 평균"""
     rated = rated_rows(sub)
     with section("별점", "st_rating", default=False) as opened:
         if not opened:
@@ -3006,36 +3158,60 @@ def rating_section(sub, year, key):
         if rated.empty:
             st.caption("아직 별점을 남긴 공연이 없어요. 홈의 '별점을 기다리는 공연'이나 달력의 티켓에서 별을 눌러 보세요.")
             return
+        nav_bridge()
         avg = rated['별점'].mean()
+        vals = [round(float(v) * 2) / 2 for v in rated['별점']]
+        cnt = Counter(vals)
+        mode = max(cnt.items(), key=lambda kv: (kv[1], kv[0]))[0]
+        steps = [x / 2 for x in range(10, 0, -1) if x / 2 >= min(vals)]      # 5 → 가장 낮게 준 점수까지만
+        top = max(cnt.values())
+        dist = "".join(f"<div class='r{' zero' if not cnt.get(x) else ''}'><span>{x:g}</span>"
+                       f"<span class='bar'><i style='width:{cnt.get(x, 0) / top * 100:.0f}%'></i></span>"
+                       f"<span class='n'>{cnt.get(x, 0)}</span></div>" for x in steps)
+        st.markdown(rating_css() + f"""<div class='rsum'>
+  <div>
+    <div class='big'>{avg:.1f}</div>
+    <div style='margin-top:8px'>{star_meter(avg, 20)}</div>
+    <div class='sub'>{len(sub)}회 중 {len(rated)}회 남김</div>
+    <div class='facts'><span>5점<b>{int((rated['별점'] >= 5).sum())}회</b></span>
+      <span>가장 많이 준 점수<b>{mode:g}점</b></span>
+      <span>가장 낮게<b>{rated['별점'].min():g}점</b></span></div>
+  </div>
+  <div class='rdist'>{dist}</div>
+</div>""", unsafe_allow_html=True)
         best = rated.sort_values(['별점', '날짜'], ascending=[False, False]).iloc[0]
-        c = st.columns(4)
-        c[0].metric("평균 별점", f"{avg:.1f}", f"{len(sub)}회 중 {len(rated)}회 남김", delta_color="off")
-        c[1].metric("5점 준 공연", f"{int((rated['별점'] >= 5).sum())}회")
-        c[2].metric("가장 많이 준 점수", f"{rated['별점'].round(1).mode().iloc[0]:g}점")
-        with c[3]:
-            st.caption("최고의 회차")
-            link(f"**{best['제목']}** {best['날짜']:%m.%d} {stars(best['별점'])}", 'record', int(best['행']), f"{key}_best",
-                 help_text=best['감상'] or None)
-        a, b = st.columns(2)
+        b1, b2 = st.columns([0.16, 0.84], vertical_alignment="center")
+        b1.caption("최고의 회차")
+        with b2:
+            tk_link(f"**{best['제목']}** {best['날짜']:%Y.%m.%d} {stars(best['별점'])}"
+                    + (f" · “{best['감상']}”" if best['감상'] else ""), best['행'], f"{key}_best")
+
+        top_n = CFG.get('top_n', 10)
+        a, b = st.columns(2, gap="large")
         with a:
-            st.markdown("**별점 분포**")
-            steps = [x / 2 for x in range(1, 11)]
-            cnt = Counter(round(float(v) * 2) / 2 for v in rated['별점'])
-            vbar(pd.DataFrame([(f"{x:g}", cnt.get(x, 0)) for x in steps], columns=['별점', '횟수']), '별점',
-                 order=[f"{x:g}" for x in steps], height=230, key=f"{key}_dist")
-            if year == "전체" and rated['연도'].nunique() > 1:
-                st.markdown("**연도별 평균 별점**")
-                ys = rated.groupby('연도')['별점'].mean().round(2)
-                vbar(pd.DataFrame({'연도': ys.index, '평균': ys.values}), '연도', y='평균', fmt='.1f', height=200,
-                     key=f"{key}_years")
+            st.markdown("**별점 높은 작품** <span style='color:#8A7F83;font-size:0.85em'>2회 이상 본 작품</span>",
+                        unsafe_allow_html=True)
+            items = rating_rank(rated, lambda r: [r.제목], 2)
+            if items:
+                st.markdown(rank_html(items[:top_n], 'title'), unsafe_allow_html=True)
+            else:
+                st.caption("아직 없어요.")
         with b:
-            top_n = CFG.get('top_n', 10)
-            st.markdown("**별점 높은 작품** (2회 이상)")
-            hbar(avg_rating_by(rated, lambda r: [r.제목], 2), '작품', top=top_n, kind='title', key=f"{key}_t",
-                 value_title='평균', fmt='.1f', domain_max=5.6)
-            st.markdown("**별점 높은 배우** (3회 이상)")
-            hbar(avg_rating_by(rated, lambda r: r.배우목록, 3), '배우', top=top_n, kind='actor', key=f"{key}_a",
-                 value_title='평균', fmt='.1f', domain_max=5.6)
+            st.markdown("**별점 높은 배우** <span style='color:#8A7F83;font-size:0.85em'>3회 이상 본 배우</span>",
+                        unsafe_allow_html=True)
+            items = rating_rank(rated, lambda r: r.배우목록, 3)
+            if items:
+                st.markdown(rank_html(items[:top_n], 'actor'), unsafe_allow_html=True)
+            else:
+                st.caption("아직 없어요.")
+
+        if year == "전체" and rated['연도'].nunique() > 1:
+            st.markdown("**연도별 평균 별점**")
+            g = rated.groupby('연도')['별점'].agg(['mean', 'size'])
+            st.markdown("<div class='ryears'>" + "".join(
+                f"<div class='y' data-nav-k='year' data-nav-v='{y}'><div class='yy'>{y}년 · {int(r['size'])}회</div>"
+                f"<div class='vv'>{r['mean']:.1f}</div>{star_meter(r['mean'], 12)}</div>"
+                for y, r in g.iterrows()) + "</div>", unsafe_allow_html=True)
 
 
 def plans_where(fn):
@@ -3067,12 +3243,38 @@ def wish_links(wish, key):
              f"{key}_{r.행}")
 
 
+EX_SORTS = ["많이 본 순", "별점 순"]
+
+
+def landing_list(past, kind, counter, key):
+    """탐색 첫 화면(작품·배우를 고르기 전)의 전체 목록. 별점 순이면 별점을 남긴 것만, 한 번 본 것까지 전부"""
+    s = st.session_state
+    s.setdefault('ex_sort', EX_SORTS[0])
+    st.segmented_control("정렬", EX_SORTS, key="ex_sort", label_visibility="collapsed",
+                         on_change=lambda: s.update(ex_sort=s.ex_sort or EX_SORTS[0]))
+    if s.get('ex_sort') != "별점 순":
+        hbar(counter, '작품' if kind == 'title' else '배우', top=None, kind=kind, key=key)
+        return
+    rated = rated_rows(past)
+    items = rating_rank(rated, (lambda r: [r.제목]) if kind == 'title' else (lambda r: r.배우목록), 1)
+    if not items:
+        st.caption("아직 별점을 남긴 공연이 없어요. 홈의 '별점을 기다리는 공연'이나 달력의 티켓에서 별을 눌러 보세요.")
+        return
+    total = len(counter)
+    st.caption(f"별점을 남긴 {len(items)}{'작품' if kind == 'title' else '명'}"
+               + (f" (전체 {total}{'작품' if kind == 'title' else '명'} 중)" if total > len(items) else "")
+               + " · 오른쪽 숫자는 별점을 준 횟수")
+    nav_bridge()
+    st.markdown(rating_css() + "<div style='max-width:760px'>" + rank_html(items, kind) + "</div>",
+                unsafe_allow_html=True)
+
+
 def view_musical(past, df):
     plan_titles = [t for k in ('dated', 'wish') if PLANS[k] is not None for t in PLANS[k]['제목']]
     titles = list(dict.fromkeys([t for t, _ in Counter(past['제목']).most_common()] + list(df['제목']) + plan_titles))
     title = pick("작품", titles, key="pick_title")
     if not title:
-        hbar(Counter(past['제목']), '작품', top=25, kind='title', key='ex_titles')
+        landing_list(past, 'title', Counter(past['제목']), 'ex_titles')
         return
     sub, sub_all = past[past['제목'] == title], df[df['제목'] == title]
     pick_s = "전체"
@@ -3133,11 +3335,11 @@ def view_musical(past, df):
     with a:
         with section("배우별", "m_actors") as opened:
             if opened:
-                hbar(actor_counter(sub), '배우', top=30, kind='actor', key=f"m_act_{title}")
+                hbar(actor_counter(sub), '배우', top=None, kind='actor', key=f"m_act_{title}")
                 by_actor = avg_rating_by(rated_rows(sub), lambda r: r.배우목록, 2)
                 if by_actor:
                     st.markdown("**이 작품에서 별점이 높았던 배우** (2회 이상)")
-                    hbar(by_actor, '배우', top=15, kind='actor', key=f"m_act_r_{title}", value_title='평균', fmt='.1f',
+                    hbar(by_actor, '배우', top=None, kind='actor', key=f"m_act_r_{title}", value_title='평균', fmt='.1f',
                          domain_max=5.6)
     with b:
         with section("연도별", "m_years") as opened:
@@ -3196,11 +3398,11 @@ def actor_rating_section(past, df, actor):
         a, b = st.columns(2)
         with a:
             st.markdown("**작품별 평균 별점**")
-            hbar(avg_rating_by(mine, lambda r: [r.제목], 1), '작품', top=15, kind='title', key=f"a_rt_{akey}",
+            hbar(avg_rating_by(mine, lambda r: [r.제목], 1), '작품', top=None, kind='title', key=f"a_rt_{akey}",
                  value_title='평균', fmt='.1f', domain_max=5.6)
         with b:
             st.markdown("**궁합 좋은 상대 배우** (같은 무대 2회 이상, 별점 순)")
-            hbar(avg_rating_by(mine, lambda r: [x for x in r.배우목록 if x != actor], 2), '배우', top=15, kind='actor',
+            hbar(avg_rating_by(mine, lambda r: [x for x in r.배우목록 if x != actor], 2), '배우', top=None, kind='actor',
                  key=f"a_ra_{akey}", value_title='평균', fmt='.1f', domain_max=5.6)
         # 4. 배역별 (캐스팅을 등록한 시즌만)
         acc, memo = defaultdict(list), {}
@@ -3225,7 +3427,7 @@ def view_actor(past, df):
     names = list(dict.fromkeys([a for a, _ in counts.most_common()] + [a for l in df['배우목록'] for a in l]))
     actor = pick("배우", names, key="pick_actor")
     if not actor:
-        hbar(counts, '배우', top=30, kind='actor', key='ex_actors')
+        landing_list(past, 'actor', counts, 'ex_actors')
         return
     has = lambda lst: actor in lst
     sub, sub_all = past[past['배우목록'].map(has)], df[df['배우목록'].map(has)]
@@ -3280,10 +3482,10 @@ def view_actor(past, df):
     with a:
         with section("작품별", "a_titles") as opened:
             if opened:
-                hbar(Counter(sub['제목']), '작품', top=30, kind='title', key=f"a_t_{actor}")
+                hbar(Counter(sub['제목']), '작품', top=None, kind='title', key=f"a_t_{actor}")
         with section("극장별", "a_theaters") as opened:
             if opened:
-                hbar(Counter(sub.loc[sub['극장명'] != '', '극장명']), '극장', top=15, kind='theater', key=f"a_th_{actor}")
+                hbar(Counter(sub.loc[sub['극장명'] != '', '극장명']), '극장', top=None, kind='theater', key=f"a_th_{actor}")
     with b:
         with section("연도별", "a_years") as opened:
             if opened:
@@ -3292,7 +3494,7 @@ def view_actor(past, df):
         with section("함께 자주 본 배우", "a_partners") as opened:
             if opened:
                 partners = Counter(x for lst in sub['배우목록'] for x in lst if x != actor)
-                hbar(partners, '배우', top=8, kind='actor', key=f"a_p_{actor}")
+                hbar(partners, '배우', top=None, kind='actor', key=f"a_p_{actor}")
     with section("전체 기록", "a_records") as opened:
         if opened:
             records_table(with_plans(sub_all, und), cols=('상태', '날짜', '제목', '배우', '극장', '자리', '별점', '가격', '이벤트'),
@@ -3398,7 +3600,7 @@ def view_theater(past, df):
     names = list(dict.fromkeys([t for t, _ in counts.most_common()] + [t for t in df['극장명'] if t]))
     theater = pick("극장", names, key="pick_theater")
     if not theater:
-        hbar(counts, '극장', top=40, kind='theater', key='ex_theaters')
+        hbar(counts, '극장', top=None, kind='theater', key='ex_theaters')
         return
     sub = has[has['극장명'] == theater]
     sub_all = df[df['극장명'] == theater]
@@ -3420,7 +3622,7 @@ def view_theater(past, df):
             a, b = st.columns(2)
             with a:
                 st.markdown("**작품별**")
-                hbar(Counter(hsub['제목']), '작품', top=20, kind='title', key=f"th_t_{theater}_{hall}")
+                hbar(Counter(hsub['제목']), '작품', top=None, kind='title', key=f"th_t_{theater}_{hall}")
             with b:
                 st.markdown("**좌석 히트맵** (자주 앉은 자리일수록 진하게)")
                 if not seat_heatmap(hsub, f"heat_{theater}_{hall}"):
@@ -4448,6 +4650,7 @@ def main():
     st.set_page_config(page_title=APP_NAME, page_icon=":material/theater_comedy:", layout="wide")
     CFG.clear()
     CFG.update(load_settings())
+    _NAV['done'] = False
     ACCENT = ACCENTS.get(CFG['accent'], ACCENTS['로즈'])
     head, body, font_url = typeface()
     head_css = f"'{head}', serif" if head else "inherit"
@@ -4546,6 +4749,8 @@ def main():
         settings_panel()
 
     heading_section_css()                       # 모든 화면의 접기 칸을 '제목처럼' 보이게
+    if (tk := st.session_state.pop('tk_open', None)) is not None and page != "기록" and not df.empty:
+        ticket_dialog(tk, df, st.session_state.get('tk_open_n', 0))
     with st.container(key="secwrap_main"):
         if page == "기록" or df.empty:
             return page_records(past, df_all)
