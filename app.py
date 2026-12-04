@@ -820,10 +820,12 @@ TK_NAV_KEYS = ('page', 'explore', 'pick_title', 'pick_actor', 'pick_theater', 'c
 
 
 def open_ticket(row):
-    """공연 하나를 티켓 창으로 띄우기 (다음 실행에서 main 이 창을 그림). 지금 보던 화면을 기억해 두고,
-    창 안에서 제목·배우·고치기를 눌러 화면이 바뀌면 창을 닫고 앱 전체를 다시 그림"""
+    """공연을 티켓 창으로 띄우기 (다음 실행에서 main 이 창을 그림). row 가 여러 개면(같은 날 두 편 등) 창 안에서 ‹ › 로 넘김.
+    지금 보던 화면을 기억해 두고, 창 안에서 제목·배우·고치기를 눌러 화면이 바뀌면 창을 닫고 앱 전체를 다시 그림"""
     s = st.session_state
-    s['tk_open'], s['tk_open_n'] = int(row), s.get('tk_open_n', 0) + 1
+    group = [int(x) for x in row] if isinstance(row, (list, tuple)) else [int(row)]
+    s['tk_group'], s['tk_idx'] = group, 0
+    s['tk_open'], s['tk_open_n'] = group[0], s.get('tk_open_n', 0) + 1
     s['tk_nav'] = tuple(s.get(k) for k in TK_NAV_KEYS)
 
 
@@ -833,8 +835,14 @@ def tk_link(label, row, key, help_text=None):
 
 
 def tk_attr(row):
-    """HTML 덩어리에 붙이면 누를 때 티켓 창이 뜸 (nav_bridge 가 받음)"""
-    return f" data-nav-k='ticket' data-nav-v='{int(row)}' style='cursor:pointer'"
+    """HTML 덩어리에 붙이면 누를 때 티켓 창이 뜸 (nav_bridge 가 받음). 여러 공연이면 '451,452'"""
+    rows = ",".join(str(int(x)) for x in (row if isinstance(row, (list, tuple)) else [row]))
+    return f" data-nav-k='ticket' data-nav-v='{rows}' style='cursor:pointer'"
+
+
+def _tk_step(d):
+    s = st.session_state
+    s['tk_idx'] = (s.get('tk_idx', 0) + d) % max(1, len(s.get('tk_group') or [1]))
 
 
 # ──────────────────────────────────────────────
@@ -1496,7 +1504,7 @@ def _due_html(r):
     return f"<div class='tk-due'>입금 {when.month}/{when.day} {when:%H:%M}까지</div>" if when else ""
 
 
-def hero_ticket(r, nums, popup=False):
+def hero_ticket(r, nums, popup=False, pager=None):
     """가장 가까운 공연 — 큰 티켓 + 캐스팅보드. popup 이면 달력 창용: 닫기(×)는 오른쪽 위, 고치기는 절취부 아래"""
     n = (r.날짜 - datetime.date.today()).days
     sfx = "_d" if popup else ""            # 홈의 큰 티켓과 창 속 티켓이 한 화면에 같이 있을 수 있어서 이름을 나눔
@@ -1511,6 +1519,12 @@ def hero_ticket(r, nums, popup=False):
             with stub, st.container(key="tkd_edit"):
                 st.button("고치기", icon=":material/edit:", type="tertiary", key="tkd_edit_btn",
                           on_click=go, args=('record', int(r.행)))
+            if pager and pager[1] > 1:                       # 같은 날 여러 편: ‹ 1/2 ›
+                with stub, container(key="tkd_pg", horizontal=True, gap="small", vertical_alignment="center",
+                                     horizontal_alignment="center"):
+                    st.button("", icon=":material/chevron_left:", type="tertiary", key="tkd_prev", on_click=_tk_step, args=(-1,))
+                    st.markdown(f"<span class='tkd-pg'>{pager[0] + 1} / {pager[1]}</span>", unsafe_allow_html=True)
+                    st.button("", icon=":material/chevron_right:", type="tertiary", key="tkd_next", on_click=_tk_step, args=(1,))
         with body:
             with st.container(key="tktitle_hero" + sfx):
                 link(r.제목, 'title', r.제목, "hero_t" + sfx)
@@ -1858,7 +1872,7 @@ def grass(df, year):
             if day == today:
                 cls += ' t'
             tip = f"{day.month}/{day.day} " + ", ".join(titles) if titles else f"{day.month}/{day.day}"
-            click = tk_attr(hits[0][1]) if hits and day.year == year else ""     # 하루 두 편이면 먼저 본 공연
+            click = tk_attr([rw for _, rw in hits]) if hits and day.year == year else ""   # 하루 두 편이면 창에서 ‹ › 로
             cells.append(f"<i class='{cls}' title='{html.escape(tip)}'{click}></i>")
         m = (d + datetime.timedelta(days=6)).month if (d + datetime.timedelta(days=6)).year == year else 12
         if m != last_m:
@@ -2472,6 +2486,11 @@ def ticket_dialog(row, df, nonce=0):
     s = st.session_state
     if tuple(s.get(k) for k in TK_NAV_KEYS) != s.get('tk_nav'):   # 제목·배우·고치기를 눌러 화면이 바뀜 → 창은 조각이라 앱 전체를 다시 그림
         st.rerun()
+    group = s.get('tk_group') or [row]
+    if row not in group:
+        group = [row]
+    idx = s.get('tk_idx', 0) % len(group)
+    row = group[idx]
     plans = PLANS['dated']
     hit = df[df['행'] == row]
     if hit.empty and plans is not None and len(plans):
@@ -2518,6 +2537,13 @@ def ticket_dialog(row, df, nonce=0):
     .st-key-tkd_x button svg, .st-key-tkd_x button span { color:#A79DA1 !important; }
     .st-key-tkd_x button:hover span { color:#2A2830 !important; }
     .st-key-tkd_edit { margin-top:14px; align-items:center; }
+    .st-key-tkd_pg { margin-top:6px; }
+    .st-key-tkd_pg [data-testid="stElementContainer"] { width:auto !important; height:24px; display:flex; align-items:center; }
+    .st-key-tkd_pg [data-testid="stMarkdownContainer"], .st-key-tkd_pg [data-testid="stMarkdown"] { margin:0 !important; }
+    .st-key-tkd_pg button { min-height:0; padding:2px; }
+    .st-key-tkd_pg button span { color:#8A7F83 !important; }
+    .st-key-tkd_pg button:hover span { color:#2A2830 !important; }
+    .tkd-pg { font-size:0.75rem; color:#8A7F83; font-variant-numeric:tabular-nums; white-space:nowrap; display:inline-block; transform:translateY(2px); }
     .st-key-tkd_edit button { min-height:0; padding:2px 6px; }
     .st-key-tkd_edit button p, .st-key-tkd_edit button span { font-size:0.75rem !important; color:#8A7F83 !important; }
     .st-key-tkd_edit button:hover p, .st-key-tkd_edit button:hover span { color:#2A2830 !important; }
@@ -2525,7 +2551,7 @@ def ticket_dialog(row, df, nonce=0):
     with st.container(key="tkdlg"):
         # 같은 공연을 다시 열 때도 새 창으로 뜨게 (내용이 똑같으면 Streamlit 이 예전 창으로 여김)
         st.markdown(f"<span data-open='{nonce}' style='display:none'></span>", unsafe_allow_html=True)
-        hero_ticket(r, ticket_numbers(df), popup=True)
+        hero_ticket(r, ticket_numbers(df), popup=True, pager=(idx, len(group)))
 
 
 def page_calendar(past, df):
@@ -3203,8 +3229,8 @@ _NAV = {'done': False}
 def _nav_pick():
     v = str(st.session_state.get('nav_pick_in') or '')
     parts = v.split('|')
-    if len(parts) >= 3 and parts[0] == 'ticket' and parts[1].isdigit():
-        open_ticket(int(parts[1]))
+    if len(parts) >= 3 and parts[0] == 'ticket' and parts[1].replace(',', '').isdigit():
+        open_ticket([int(x) for x in parts[1].split(',')])
     elif len(parts) >= 3 and parts[0] in ('title', 'actor', 'theater', 'year'):
         go(parts[0], '|'.join(parts[1:-1]))
 
