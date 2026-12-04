@@ -438,21 +438,22 @@ def assign_seasons(df, sheet):
         return df.assign(시즌시작=[], 시즌=[])
     splits = {(x['title'], x['start']) for x in sheet if x['op'] == '나누기' and x['start']}
     merges = {(x['title'], x['start']) for x in sheet if x['op'] == '합치기' and x['start']}
-    starts = {}
-    for title, g in df.sort_values(['날짜', '행']).groupby('제목', sort=False):
-        prev_d, prev_t, cur = None, None, None
-        for r in g.itertuples():
-            theater = r.극장 or prev_t
-            auto = cur is not None and ((theater and prev_t and theater != prev_t) or (r.날짜 - prev_d).days > SEASON_GAP)
-            if cur is None or (title, r.날짜) in splits or (auto and (title, r.날짜) not in merges):
-                if cur is None or r.날짜 != cur:
-                    cur = r.날짜
-            prev_t, prev_d = theater, r.날짜
-            starts[r.행] = cur
+    starts, state, first_theater = {}, {}, {}      # state[작품] = (직전 날짜, 직전 극장, 지금 시즌 시작일)
+    d = df.sort_values(['날짜', '행'], kind='stable')
+    for title, day, th, row in zip(d['제목'].tolist(), d['날짜'].tolist(), d['극장'].tolist(), d['행'].tolist()):
+        prev_d, prev_t, cur = state.get(title, (None, None, None))
+        theater = th or prev_t
+        auto = cur is not None and ((theater and prev_t and theater != prev_t) or (day - prev_d).days > SEASON_GAP)
+        if cur is None or (title, day) in splits or (auto and (title, day) not in merges):
+            if cur is None or day != cur:
+                cur = day
+        state[title] = (day, theater, cur)
+        starts[row] = cur
+        if th and (title, cur) not in first_theater:
+            first_theater[(title, cur)] = th
     df = df.copy()
     df['시즌시작'] = df['행'].map(starts)
-    first_theater = df.sort_values('날짜').groupby(['제목', '시즌시작'])['극장'].agg(lambda s: next((x for x in s if x), ''))
-    df['시즌'] = [f"{s:%Y.%m}" + (f" {first_theater.get((t, s), '')}" if first_theater.get((t, s), '') else "")
+    df['시즌'] = [f"{s:%Y.%m}" + (f" {first_theater[(t, s)]}" if (t, s) in first_theater else "")
                  for t, s in zip(df['제목'], df['시즌시작'])]
     return df
 
@@ -4675,12 +4676,29 @@ def _exported():
     save_settings(CFG)
 
 
+def _dl_prepare(key):
+    st.session_state['dl_ready'] = (key, os.path.getmtime(EXCEL_PATH), ACCENT)
+    st.session_state['dl_auto'] = key
+
+
 def download_excel(key, primary=False):
+    """엑셀 내려받기. 꾸민 엑셀을 만드는 데 시간이 걸려서, 기록이 바뀔 때마다 미리 만들지 않고
+    버튼을 누른 그때 만든 다음 진짜 내려받기 버튼을 스크립트로 대신 눌러 줌 (사용자에겐 한 번 누르기)"""
+    s = st.session_state
     stem = re.sub(r'(_\d{8})+$', '', os.path.splitext(excel_name())[0]) or "My_Musicals"   # 날짜가 쌓이지 않게
     name = f"{stem}_{datetime.date.today():%Y%m%d}.xlsx"
+    kind = "primary" if primary else "secondary"
+    if s.get('dl_ready') != (key, os.path.getmtime(EXCEL_PATH), ACCENT):
+        stretch(st.button, "엑셀 내려받기", icon=":material/download:", type=kind, key=f"{key}_prep",
+                on_click=_dl_prepare, args=(key,))
+        return
     stretch(st.download_button, "엑셀 내려받기", data=excel_bytes(), file_name=name, icon=":material/download:",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            type="primary" if primary else "secondary", on_click=_exported, key=key)
+            type=kind, on_click=_exported, key=key)
+    if s.pop('dl_auto', None) == key:
+        run_js(f"""<script>/* {datetime.datetime.now().timestamp()} */
+        setTimeout(() => {{ const b = window.parent.document.querySelector('.st-key-{key} button');
+                            if (b) b.click(); }}, 150);</script>""", f"{key}_auto")
 
 
 def export_status():
@@ -4770,6 +4788,20 @@ def data_settings():
 # ──────────────────────────────────────────────
 # 메인
 # ──────────────────────────────────────────────
+@st.cache_data(show_spinner=False, max_entries=3)
+def prepare(path, mtime, size):
+    """엑셀 읽기 + 미정 나누기 + 시즌 붙이기. 엑셀이 바뀔 때만 다시 계산 (웹 버전에선 이게 클릭마다 1초 넘게 걸렸음)
+    미정(아직 표 없음)은 다른 화면의 계산에 섞지 않고 따로 둠. 기록 탭만 전부 다룸.
+    시즌도 실제 기록만으로 나눔 (미정 날짜가 시즌 시작이 되지 않게). 미정 줄의 시즌은 기록 입력 칸 채우기용"""
+    df_all, skipped, wish = load_data(path, mtime)
+    seasons = load_season_sheet(path, mtime)
+    und = df_all['미정'].astype(bool) if len(df_all) else pd.Series(dtype=bool)
+    df = assign_seasons(df_all[~und] if len(df_all) else df_all, seasons)
+    plans = assign_seasons(df_all, seasons)[und] if und.any() else df.iloc[0:0]
+    df_all = pd.concat([df, plans]).sort_values(['날짜', '행'], kind='stable') if len(plans) else df
+    return df, plans, df_all, wish, skipped, seasons, int(und.sum()) + len(wish)
+
+
 def main():
     global ACCENT
     st.set_page_config(page_title=APP_NAME, page_icon=":material/theater_comedy:", layout="wide")
@@ -4818,17 +4850,10 @@ def main():
 
     st.session_state.setdefault('backup_time', startup_backup(EXCEL_PATH))
     ensure_season_sheet(EXCEL_PATH)                 # '시즌' 시트가 없으면 빈 시트 하나 (백업 뒤에)
-    mtime = os.path.getmtime(EXCEL_PATH)
-    df_all, skipped, wish = load_data(EXCEL_PATH, mtime)
-    SEASON_ROWS[:] = load_season_sheet(EXCEL_PATH, mtime)
-    # 미정(아직 표 없음)은 다른 화면의 계산에 섞지 않고 따로 둠. 기록 탭만 전부 다룸
-    # 시즌도 실제 기록만으로 나눔 (미정 날짜가 시즌 시작이 되지 않게). 미정 줄의 시즌은 기록 입력 칸 채우기용
-    und = df_all['미정'].astype(bool) if len(df_all) else pd.Series(dtype=bool)
-    df = assign_seasons(df_all[~und] if len(df_all) else df_all, SEASON_ROWS)
-    plans = assign_seasons(df_all, SEASON_ROWS)[und] if und.any() else df.iloc[0:0]
+    st_ = os.stat(EXCEL_PATH)
+    df, plans, df_all, wish, skipped, seasons, n_undecided = prepare(EXCEL_PATH, st_.st_mtime, st_.st_size)
+    SEASON_ROWS[:] = seasons
     PLANS['dated'], PLANS['wish'], PLANS['seen'] = plans, wish, df
-    df_all = pd.concat([df, plans]).sort_values(['날짜', '행'], kind='stable') if len(plans) else df
-    n_undecided = int(und.sum()) + len(wish)
     today = datetime.date.today()
     past = df[(df['날짜'] <= today) & ~df['미관람'].astype(bool)] if len(df) else df   # 통계는 실제로 본 공연만
     n_plan = int((df['날짜'] > today).sum()) if len(df) else 0
