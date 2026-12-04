@@ -74,7 +74,8 @@ DEFAULTS = {'hide_money': False, 'start_page': "홈", 'font': '보통', 'typefac
             'week_start': '월', 'top_n': 10, 'last_export': '', 'recap_hide': '', 'excel_name': '', 'excel_since': '',
 
             'open': {'due': True, 'upcoming': False, 'onthisday': True, 'years': False, 'top': True,
-                     'rate': True, 'undecided': True}}
+                     'rate': True, 'undecided': True},
+            'cols': {}}                                  # 표마다 열 순서·숨긴 열 {'rec_all': {'order': [...], 'hide': [...]}}
 CFG = {}
 
 
@@ -769,7 +770,7 @@ def go(kind, value):
 
 
 RETURN_KEYS = ('explore', 'pick_title', 'pick_actor', 'pick_theater', 'cal_y', 'cal_m', 'stat_year', 'stat_scope',
-               'ex_scope', 'recap_once', 'recap_y')
+               'ex_scope', 'recap_once', 'recap_y', 'grass_y')
 
 
 def back_from_edit(row, msg=None):
@@ -952,8 +953,87 @@ def _table_cb(key, view):
         go('record', int(r['행']))
 
 
-def records_table(df, cols=('날짜', '제목', '배우', '극장', '자리'), newest_first=True, height=None, key=None):
-    """표. key 를 주면 칸을 눌러 이동 (제목·배우·극장·날짜, 그 밖의 칸은 기록 수정)"""
+# ──────────────────────────────────────────────
+# 표 열 순서·숨기기 — 표마다 설정 파일에 저장 (엑셀 열 순서는 그대로)
+# ──────────────────────────────────────────────
+def _col_state(name, cols):
+    """(보일 순서 전체, 숨긴 열). 저장할 때 없던 열은 맨 뒤에 보이게 붙임"""
+    saved = CFG.get('cols', {}).get(name, {})
+    order = [c for c in saved.get('order', []) if c in cols]
+    order += [c for c in cols if c not in order]
+    return order, {c for c in saved.get('hide', []) if c in cols}
+
+
+def _col_save(name, order, hidden):
+    CFG.setdefault('cols', {})[name] = {'order': list(order), 'hide': sorted(hidden)}
+    save_settings(CFG)
+
+
+def _col_move(name, cols, c, step):
+    order, hidden = _col_state(name, cols)
+    i = order.index(c)
+    j = i + step
+    if 0 <= j < len(order):
+        order[i], order[j] = order[j], order[i]
+        _col_save(name, order, hidden)
+
+
+def _col_toggle(name, cols, c):
+    order, hidden = _col_state(name, cols)
+    hidden ^= {c}
+    if len(hidden) < len(order):                     # 다 숨기지는 못하게
+        _col_save(name, order, hidden)
+
+
+def _col_reset(name):
+    CFG.get('cols', {}).pop(name, None)
+    save_settings(CFG)
+
+
+def col_order(name, cols, keep=()):
+    """표 오른쪽 위 '열' 버튼: 위아래 화살표로 순서, 눈 모양으로 숨기기. 보일 열 목록(순서대로)을 돌려줌.
+    keep 에 든 열은 숨기지 못함 (예: 수정 표의 날짜·제목)"""
+    cols = list(cols)
+    order, hidden = _col_state(name, cols)
+    st.markdown("""<style>
+    [class*="st-key-colbar_"] { justify-content:flex-end; margin-bottom:-8px; }
+    [class*="st-key-colbar_"] [data-testid="stPopoverButton"] { min-height:0; padding:2px 10px; border-color:#E6E0E2; }
+    [class*="st-key-colbar_"] [data-testid="stPopoverButton"] p { font-size:0.8rem; color:#8A7F83; }
+    [class*="st-key-colrow_"] { gap:2px !important; align-items:center; }
+    [class*="st-key-colrow_"] [data-testid="stMarkdownContainer"], [class*="st-key-colrow_"] [data-testid="stMarkdown"] { margin:0 !important; }
+    [class*="st-key-colrow_"] [data-testid="stElementContainer"] { height:26px; display:flex; align-items:center; }
+    [class*="st-key-colrow_"] [data-testid="stMarkdownContainer"] span { font-size:0.9rem; display:inline-block; min-width:5.5em;
+        transform:translateY(3px); }
+    [data-testid="stPopoverBody"]:has([class*="st-key-colrow_"]) { width:300px !important; min-width:0 !important; }
+    [data-testid="stPopoverBody"]:has([class*="st-key-colrow_"]) [data-testid="stVerticalBlock"] { gap:4px; }
+    [class*="st-key-colrow_"] button { min-height:0 !important; padding:1px 3px !important; }
+    [class*="st-key-colrow_"] button span { color:#8A7F83; }
+    [class*="st-key-colrow_"] button:hover:not(:disabled) span { color:#2A2830; }
+    [class*="st-key-colrow_"] button:disabled span { color:#E3DDDF; }
+    </style>""", unsafe_allow_html=True)
+    changed = bool(CFG.get('cols', {}).get(name))
+    with container(key=f"colbar_{name}", horizontal=True, horizontal_alignment="right"):
+        with st.popover("열 순서" + (" ·" if changed else ""), icon=":material/view_column:"):
+            st.caption("화살표로 순서, 눈으로 숨기기. 엑셀은 그대로예요.")
+            for i, c in enumerate(order):
+                off = c in hidden
+                with container(key=f"colrow_{name}_{i}", horizontal=True, vertical_alignment="center"):
+                    st.button("", icon=":material/visibility_off:" if off else ":material/visibility:",
+                              key=f"colv_{name}_{i}", type="tertiary", disabled=c in keep,
+                              on_click=_col_toggle, args=(name, cols, c))
+                    st.markdown(f"<span style='color:{'#B8AEB2' if off else INK}'>{html.escape(c)}</span>",
+                                unsafe_allow_html=True)
+                    st.button("", icon=":material/arrow_upward:", key=f"colu_{name}_{i}", type="tertiary",
+                              disabled=i == 0, on_click=_col_move, args=(name, cols, c, -1))
+                    st.button("", icon=":material/arrow_downward:", key=f"cold_{name}_{i}", type="tertiary",
+                              disabled=i == len(order) - 1, on_click=_col_move, args=(name, cols, c, 1))
+            if changed:
+                st.button("처음 순서로", key=f"colr_{name}", type="tertiary", on_click=_col_reset, args=(name,))
+    return [c for c in order if c not in hidden]
+
+
+def records_table(df, cols=('날짜', '제목', '배우', '극장', '자리'), newest_first=True, height=None, key=None, name=None):
+    """표. key 를 주면 칸을 눌러 이동 (제목·배우·극장·날짜, 그 밖의 칸은 기록 수정). name 을 주면 열 순서 버튼"""
     view = df.sort_values('날짜', ascending=not newest_first).reset_index(drop=True)
     if hide_money():
         cols = [c for c in cols if c != '가격']
@@ -969,6 +1049,8 @@ def records_table(df, cols=('날짜', '제목', '배우', '극장', '자리'), n
         kwargs['height'] = height
     if key:
         kwargs.update(key=key, on_select=lambda: _table_cb(key, view), selection_mode='single-cell')
+    if name:
+        kwargs['column_order'] = col_order(name, show.columns)
     stretch(st.dataframe, show, **kwargs)
     if key:
         cast = st.session_state.pop(key + '_cast', None)
@@ -1807,13 +1889,28 @@ def grass(df, year):
     legend = (f"<span><i style='background:{tint(ACCENT, 0.45)}'></i>1회</span><span><i style='background:{ACCENT}'></i>2회 이상</span>"
               f"<span><i style='box-shadow:inset 0 0 0 1.5px {ACCENT}'></i>예매해 둔 날</span>"
               f"<span><i style='outline:2px solid {INK};outline-offset:1px'></i>오늘</span>")
-    st.markdown(f"<div class='home-h'>{year}년의 관극 날</div>"
-                f"<div class='gr-wrap'><div class='gr'><div class='gr-ms'>{''.join(months)}</div>"
+    years = sorted({d.year for d in live['날짜']} | {today.year})
+    i = years.index(year) if year in years else len(years) - 1
+    st.markdown("""<style>.st-key-gr_nav { gap:2px !important; align-items:center; }
+    .st-key-gr_nav [data-testid="stMarkdownContainer"], .st-key-gr_nav [data-testid="stMarkdown"] { margin:0 !important; }
+    .st-key-gr_nav .home-h { margin:0 8px 0 0 !important; line-height:30px; }
+    .st-key-gr_nav [data-testid="stElementContainer"] { height:30px; display:flex; align-items:center; }
+    .st-key-gr_nav button { min-height:0 !important; padding:2px 4px !important; }
+    .st-key-gr_nav button span { color:#8A7F83; } .st-key-gr_nav button:hover:not(:disabled) span { color:#2A2830; }
+    .st-key-gr_nav button:disabled span { color:#DDD7D9; }</style>""", unsafe_allow_html=True)
+    with container(key="gr_nav", horizontal=True, gap="small", vertical_alignment="center", width="content"):
+        st.markdown(f"<div class='home-h'>{year}년의 관극 날</div>", unsafe_allow_html=True)
+        st.button("", icon=":material/chevron_left:", key="gr_prev", type="tertiary", disabled=i == 0,
+                  on_click=lambda: st.session_state.update(grass_y=years[i - 1]), help=f"{years[i - 1]}년" if i else None)
+        st.button("", icon=":material/chevron_right:", key="gr_next", type="tertiary", disabled=i == len(years) - 1,
+                  on_click=lambda: st.session_state.update(grass_y=years[i + 1]),
+                  help=f"{years[i + 1]}년" if i < len(years) - 1 else None)
+    st.markdown(f"<div class='gr-wrap'><div class='gr'><div class='gr-ms'>{''.join(months)}</div>"
                 f"<div class='gr-g'>{''.join(cols)}</div></div></div><div class='gr-lg'>{legend}</div>", unsafe_allow_html=True)
 
 
 def home_grass(past, df, up, nums):
-    grass(df, datetime.date.today().year)
+    grass(df, st.session_state.get('grass_y') or datetime.date.today().year)
     left, right = st.columns([3, 2], gap="large")
     with left:
         if len(up):
@@ -2586,7 +2683,7 @@ def page_calendar(past, df):
             if month_df.empty:
                 st.caption("이 달에는 기록이 없어요.")
             else:
-                records_table(with_status(month_df), cols=('상태', '날짜', '제목', '배우', '극장', '자리', '별점', '할인', '가격'),
+                records_table(with_status(month_df), name='cal', cols=('상태', '날짜', '제목', '배우', '극장', '자리', '별점', '할인', '가격'),
                               newest_first=False, key=f"cal_tbl_{y}_{m}")
 
     hide = hide_money()
@@ -3351,7 +3448,7 @@ def view_musical(past, df):
                 chips([t for t, _ in Counter(sub.loc[sub['극장'] != '', '극장']).most_common()], 'theater', f"m_th_{title}")
     with section("전체 기록", "m_records") as opened:
         if opened:
-            records_table(with_plans(sub_all, und), cols=('상태', '날짜', '배우', '자리', '별점', '감상', '할인', '가격', '이벤트', '메모', '극장'),
+            records_table(with_plans(sub_all, und), name='ex_title', cols=('상태', '날짜', '배우', '자리', '별점', '감상', '할인', '가격', '이벤트', '메모', '극장'),
                           newest_first=False, key=f"m_tbl_{title}")
             wish_links(und_wish, f"m_wish_{abs(hash(title)) % 10 ** 8}")
 
@@ -3497,7 +3594,7 @@ def view_actor(past, df):
                 hbar(partners, '배우', top=None, kind='actor', key=f"a_p_{actor}")
     with section("전체 기록", "a_records") as opened:
         if opened:
-            records_table(with_plans(sub_all, und), cols=('상태', '날짜', '제목', '배우', '극장', '자리', '별점', '가격', '이벤트'),
+            records_table(with_plans(sub_all, und), name='ex_actor', cols=('상태', '날짜', '제목', '배우', '극장', '자리', '별점', '가격', '이벤트'),
                           newest_first=False, key=f"a_tbl_{actor}")
             wish_links(und_wish, f"a_wish_{abs(hash(actor)) % 10 ** 8}")
 
@@ -3632,7 +3729,7 @@ def view_theater(past, df):
                         if seats else ""))
             st.markdown("**기록**")
             h_und = und[und['관'] == hall] if und is not None else None
-            records_table(with_plans(hsub, h_und), cols=('상태', '날짜', '제목', '배우', '자리', '가격'), newest_first=False,
+            records_table(with_plans(hsub, h_und), name='ex_theater', cols=('상태', '날짜', '제목', '배우', '자리', '가격'), newest_first=False,
                           key=f"th_tbl_{theater}_{hall}")
 
     heading_section_css()
@@ -3933,6 +4030,7 @@ def table_editor(view):
                                                 help="0.5~5, 소수 한 자리까지 (예: 4.7)"),
            '감상': st.column_config.TextColumn('감상', max_chars=120)}
     edited = stretch(st.data_editor, edit, hide_index=True, column_config=cfg, num_rows="fixed", height=560,
+                     column_order=col_order('rec_edit', edit.columns, keep=('날짜', '제목')),
                      key=f"rec_editor_{len(edit)}_{int(base['행'].sum()) if len(base) else 0}")
     changes, lines = [], []
     for i in range(len(edit)):
@@ -4099,6 +4197,7 @@ def page_records(past, df):
                 if rows:
                     st.session_state.edit_row = int(show.iloc[rows[0]]['행'])
             stretch(st.dataframe, table, hide_index=True, height=560, key="rec_table", on_select=pick_row,
+                    column_order=col_order('rec_all', table.columns),
                     selection_mode='single-row', column_config={'날짜': st.column_config.DateColumn('날짜', format='YYYY-MM-DD')})
             st.caption("줄 왼쪽을 눌러 고르면 위에서 그 기록을 수정할 수 있어요. 표 머리글을 누르면 정렬돼요.")
 
