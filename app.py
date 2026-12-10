@@ -999,13 +999,16 @@ def _col_reset(name):
     save_settings(CFG)
 
 
-def col_order(name, cols, keep=()):
+def col_order(name, cols, keep=(), uid=None, extra=None):
     """표 오른쪽 위 '열' 버튼: 위아래 화살표로 순서, 눈 모양으로 숨기기. 보일 열 목록(순서대로)을 돌려줌.
-    keep 에 든 열은 숨기지 못함 (예: 수정 표의 날짜·제목)"""
+    keep 에 든 열은 숨기지 못함 (예: 수정 표의 날짜·제목).
+    uid: 같은 설정(name)을 쓰는 표가 한 화면에 여러 개일 때(극장의 관별 표) 버튼 이름을 나누는 값"""
+    w = re.sub(r'\W', '_', str(uid)) if uid else name          # 위젯 이름용 (설정은 name 으로 저장)
     cols = list(cols)
     order, hidden = _col_state(name, cols)
     st.markdown("""<style>
-    [class*="st-key-colbar_"] { justify-content:flex-end; margin-bottom:-8px; }
+    [class*="st-key-colbar_"] { margin-bottom:-6px; gap:14px !important; }
+    [class*="st-key-colbar_"] [data-testid="stCheckbox"] p { font-size:0.82rem; color:#8A7F83; }
     [class*="st-key-colbar_"] [data-testid="stPopoverButton"] { min-height:0; padding:2px 10px; border-color:#E6E0E2; }
     [class*="st-key-colbar_"] [data-testid="stPopoverButton"] p { font-size:0.8rem; color:#8A7F83; }
     [class*="st-key-colrow_"] { gap:2px !important; align-items:center; }
@@ -1021,27 +1024,31 @@ def col_order(name, cols, keep=()):
     [class*="st-key-colrow_"] button:disabled span { color:#E3DDDF; }
     </style>""", unsafe_allow_html=True)
     changed = bool(CFG.get('cols', {}).get(name))
-    with container(key=f"colbar_{name}", horizontal=True, horizontal_alignment="right"):
+    # 왼쪽에 둠: 표에 마우스를 올리면 오른쪽 위에 Streamlit 도구 막대(돋보기·내려받기)가 떠서 버튼을 가림
+    with container(key=f"colbar_{w}", horizontal=True, horizontal_alignment="left", vertical_alignment="center"):
+        if extra:
+            extra()
         with st.popover("열 순서" + (" ·" if changed else ""), icon=":material/view_column:"):
             st.caption("화살표로 순서, 눈으로 숨기기. 엑셀은 그대로예요.")
             for i, c in enumerate(order):
                 off = c in hidden
-                with container(key=f"colrow_{name}_{i}", horizontal=True, vertical_alignment="center"):
+                with container(key=f"colrow_{w}_{i}", horizontal=True, vertical_alignment="center"):
                     st.button("", icon=":material/visibility_off:" if off else ":material/visibility:",
-                              key=f"colv_{name}_{i}", type="tertiary", disabled=c in keep,
+                              key=f"colv_{w}_{i}", type="tertiary", disabled=c in keep,
                               on_click=_col_toggle, args=(name, cols, c))
                     st.markdown(f"<span style='color:{'#B8AEB2' if off else INK}'>{html.escape(c)}</span>",
                                 unsafe_allow_html=True)
-                    st.button("", icon=":material/arrow_upward:", key=f"colu_{name}_{i}", type="tertiary",
+                    st.button("", icon=":material/arrow_upward:", key=f"colu_{w}_{i}", type="tertiary",
                               disabled=i == 0, on_click=_col_move, args=(name, cols, c, -1))
-                    st.button("", icon=":material/arrow_downward:", key=f"cold_{name}_{i}", type="tertiary",
+                    st.button("", icon=":material/arrow_downward:", key=f"cold_{w}_{i}", type="tertiary",
                               disabled=i == len(order) - 1, on_click=_col_move, args=(name, cols, c, 1))
             if changed:
-                st.button("처음 순서로", key=f"colr_{name}", type="tertiary", on_click=_col_reset, args=(name,))
+                st.button("처음 순서로", key=f"colr_{w}", type="tertiary", on_click=_col_reset, args=(name,))
     return [c for c in order if c not in hidden]
 
 
-def records_table(df, cols=('날짜', '제목', '배우', '극장', '자리'), newest_first=True, height=None, key=None, name=None):
+def records_table(df, cols=('날짜', '제목', '배우', '극장', '자리'), newest_first=True, height=None, key=None, name=None,
+                  extra=None):
     """표. key 를 주면 칸을 눌러 이동 (제목·배우·극장·날짜, 그 밖의 칸은 기록 수정). name 을 주면 열 순서 버튼"""
     view = df.sort_values('날짜', ascending=not newest_first).reset_index(drop=True)
     if hide_money():
@@ -1059,7 +1066,7 @@ def records_table(df, cols=('날짜', '제목', '배우', '극장', '자리'), n
     if key:
         kwargs.update(key=key, on_select=lambda: _table_cb(key, view), selection_mode='single-cell')
     if name:
-        kwargs['column_order'] = col_order(name, show.columns)
+        kwargs['column_order'] = col_order(name, show.columns, uid=key, extra=extra)
     stretch(st.dataframe, show, **kwargs)
     if key:
         cast = st.session_state.pop(key + '_cast', None)
@@ -2481,7 +2488,17 @@ def _cal_pick():
         open_ticket(int(v.split(':')[0]))
 
 
-@st.dialog(" ", width="medium")
+def _ticket_deco():
+    """창은 조각(fragment)이라 창 안에서 별점·감상을 저장해도 뒤의 달력·홈은 그대로임.
+    × 는 st.rerun() 으로 닫지만, Esc 나 바깥을 눌러 닫을 땐 아무 일도 안 일어나서 옛 화면이 남았음 →
+    닫힐 때 앱 전체를 다시 그리게 (on_dismiss 가 없는 예전 Streamlit 이면 그냥 둠)"""
+    try:
+        return st.dialog(" ", width="medium", on_dismiss="rerun")
+    except TypeError:
+        return st.dialog(" ", width="medium")
+
+
+@_ticket_deco()
 def ticket_dialog(row, df, nonce=0):
     """누른 공연 하나를 티켓 모양으로만 띄움 (창 테두리·제목·버튼은 숨김). 달력·홈·통계 어디서든 open_ticket 으로"""
     s = st.session_state
@@ -2555,12 +2572,21 @@ def ticket_dialog(row, df, nonce=0):
         hero_ticket(r, ticket_numbers(df), popup=True, pager=(idx, len(group)))
 
 
+def _as_int(v, default):
+    """고르기 칸의 값을 숫자로. 월 칸은 '12월 (3편)'처럼 편수를 붙여 보여 주는데, 연도를 바꾸거나 기록이 늘어
+    글자가 달라지면 Streamlit 이 옛 글자 그대로('12월 (3편)')를 값으로 돌려줌 → 앞의 숫자만 읽음"""
+    if isinstance(v, int):
+        return v
+    m = re.match(r'\s*(\d+)', str(v or ''))
+    return int(m.group(1)) if m else default
+
+
 def page_calendar(past, df):
     st.title("관극 달력")
     today = datetime.date.today()
     s = st.session_state
-    s.setdefault('cal_y', today.year)
-    s.setdefault('cal_m', today.month)
+    s['cal_y'] = _as_int(s.get('cal_y'), today.year)
+    s['cal_m'] = min(12, max(1, _as_int(s.get('cal_m'), today.month)))
 
     plans = PLANS['dated']
     plan_years = set(plans['연도']) if plans is not None and len(plans) else set()
@@ -2571,7 +2597,7 @@ def page_calendar(past, df):
     month_counts = Counter((r.연도, r.월) for r in df.itertuples())
 
     def move(delta):
-        y, m = s.cal_y, s.cal_m + delta
+        y, m = _as_int(s.cal_y, today.year), _as_int(s.cal_m, today.month) + delta
         y, m = (y - 1, 12) if m < 1 else (y + 1, 1) if m > 12 else (y, m)
         if y in years:
             s.cal_y, s.cal_m = y, m
@@ -3350,6 +3376,19 @@ def plans_where(fn):
     return out
 
 
+def explore_table(rows, name, cols, key):
+    """탐색의 기록 표. 오른쪽 위 '고치기'를 켜면 같은 줄들을 바로 고치는 표로 바뀜 (저장하면 다시 보기로)"""
+    s = st.session_state
+    mk = f"{key}_edit"
+    if s.pop(f"{key}_edit_off", False):
+        s[mk] = False
+    switch = lambda: st.toggle("고치기", key=mk, help="이 표의 기록을 바로 고쳐요. 바뀐 칸을 확인한 뒤 저장해요.")
+    if s.get(mk):
+        table_editor(rows, ns=key, extra=switch, newest_first=False)
+    else:
+        records_table(rows, name=name, cols=cols, newest_first=False, key=key, extra=switch)
+
+
 def with_plans(table_df, plans):
     """기록 표에 미정(날짜 있는 것)을 같이: 상태 칸에 '미정'"""
     if plans is None or plans.empty:
@@ -3415,6 +3454,8 @@ def view_musical(past, df):
         counts = Counter(sub['시즌'])
         pick_s = st.segmented_control("시즌", ["전체"] + seasons, key=f"m_season_{title}", default="전체",
                                       format_func=lambda v: v if v == "전체" else f"{v} ({counts.get(v, 0)}회)")
+        if pick_s and pick_s not in seasons:          # 편수가 바뀌어 옛 글자 '2025.03 극장 (5회)'가 값으로 온 경우
+            pick_s = next((x for x in seasons if str(pick_s).startswith(x + " (")), "전체")
         if pick_s and pick_s != "전체":
             sub, sub_all = sub[sub['시즌'] == pick_s], sub_all[sub_all['시즌'] == pick_s]
     c = st.columns(4)
@@ -3475,8 +3516,8 @@ def view_musical(past, df):
                 chips([t for t, _ in Counter(sub.loc[sub['극장'] != '', '극장']).most_common()], 'theater', f"m_th_{title}")
     with section("전체 기록", "m_records") as opened:
         if opened:
-            records_table(with_plans(sub_all, und), name='ex_title', cols=('상태', '날짜', '배우', '자리', '별점', '감상', '할인', '가격', '이벤트', '메모', '극장'),
-                          newest_first=False, key=f"m_tbl_{title}")
+            explore_table(with_plans(sub_all, und), 'ex_title', ('상태', '날짜', '배우', '자리', '별점', '감상', '할인', '가격', '이벤트', '메모', '극장'),
+                          f"m_tbl_{title}")
             wish_links(und_wish, f"m_wish_{abs(hash(title)) % 10 ** 8}")
 
 
@@ -3621,8 +3662,8 @@ def view_actor(past, df):
                 hbar(partners, '배우', top=None, kind='actor', key=f"a_p_{actor}")
     with section("전체 기록", "a_records") as opened:
         if opened:
-            records_table(with_plans(sub_all, und), name='ex_actor', cols=('상태', '날짜', '제목', '배우', '극장', '자리', '별점', '가격', '이벤트'),
-                          newest_first=False, key=f"a_tbl_{actor}")
+            explore_table(with_plans(sub_all, und), 'ex_actor', ('상태', '날짜', '제목', '배우', '극장', '자리', '별점', '가격', '이벤트'),
+                          f"a_tbl_{actor}")
             wish_links(und_wish, f"a_wish_{abs(hash(actor)) % 10 ** 8}")
 
 
@@ -3756,8 +3797,8 @@ def view_theater(past, df):
                         if seats else ""))
             st.markdown("**기록**")
             h_und = und[und['관'] == hall] if und is not None else None
-            records_table(with_plans(hsub, h_und), name='ex_theater', cols=('상태', '날짜', '제목', '배우', '자리', '가격'), newest_first=False,
-                          key=f"th_tbl_{theater}_{hall}")
+            explore_table(with_plans(hsub, h_und), 'ex_theater', ('상태', '날짜', '제목', '배우', '자리', '가격'),
+                          f"th_tbl_{theater}_{hall}")
 
     heading_section_css()
     with st.container(key="secwrap_theater"):
@@ -4033,9 +4074,11 @@ def same_value(a, b):
         return str(a).strip() == str(b).strip()
 
 
-def table_editor(view):
-    """수정 모드: 표에서 바로 고치고, 바뀐 칸을 확인한 뒤 저장"""
-    base = view.sort_values('날짜', ascending=False).reset_index(drop=True)
+def table_editor(view, ns="rec", extra=None, newest_first=True):
+    """수정 모드: 표에서 바로 고치고, 바뀐 칸을 확인한 뒤 저장.
+    ns: 위젯 이름 앞머리. 기록 탭은 'rec', 탐색의 표는 그 표의 key (저장하면 그 표의 고치기 스위치를 끔)"""
+    view = view[view['날짜'].notna()]                    # 날짜도 미정인 줄은 표에서 못 다룸 (그 아래 링크로 고치기)
+    base = view.sort_values(['날짜', '행'], ascending=not newest_first).reset_index(drop=True)
     status = [UNDECIDED if u else MISSED if m else None for u, m in zip(base['미정'].astype(bool), base['미관람'].astype(bool))]
     edit = pd.DataFrame({'날짜': base['날짜'], '시간': base['시간'], '제목': base['제목'], '배우': base['배우'],
                          '자리': base['자리'], '극장': base['극장'], '할인': base['할인'], '가격': base['가격'],
@@ -4056,9 +4099,11 @@ def table_editor(view):
            '별점': st.column_config.NumberColumn('별점', min_value=0.5, max_value=5.0, step=0.1, format="%.1f",
                                                 help="0.5~5, 소수 한 자리까지 (예: 4.7)"),
            '감상': st.column_config.TextColumn('감상', max_chars=120)}
-    edited = stretch(st.data_editor, edit, hide_index=True, column_config=cfg, num_rows="fixed", height=560,
-                     column_order=col_order('rec_edit', edit.columns, keep=('날짜', '제목')),
-                     key=f"rec_editor_{len(edit)}_{int(base['행'].sum()) if len(base) else 0}")
+    edited = stretch(st.data_editor, edit, hide_index=True, column_config=cfg, num_rows="fixed",
+                     height=560 if ns == "rec" else min(560, 38 + 35 * max(1, len(edit))),
+                     column_order=col_order('rec_edit', edit.columns, keep=('날짜', '제목'),
+                                            uid=None if ns == "rec" else f"{ns}_ed", extra=extra),
+                     key=f"{ns}_editor_{len(edit)}_{int(base['행'].sum()) if len(base) else 0}")
     changes, lines = [], []
     for i in range(len(edit)):
         diff = {}
@@ -4078,18 +4123,23 @@ def table_editor(view):
         st.markdown(f"**바뀐 칸 {len(lines)}개** — 확인하고 저장하세요")
         st.markdown("\n".join(lines))
         a, b, _ = st.columns([1.2, 1, 3])
-        if a.button("변경사항 저장", icon=":material/save:", type="primary", key="rec_editor_save"):
+        if a.button("변경사항 저장", icon=":material/save:", type="primary", key=f"{ns}_editor_save"):
             try:
                 apply_table_edits(changes)
-                st.session_state['rec_msg'] = f"{len(changes)}개 기록을 수정했어요."
-                st.session_state['rec_editmode_off'] = True   # 토글은 다음 실행에서, 만들어지기 전에 끔
+                msg = f"{len(changes)}개 기록을 수정했어요."
+                if ns == "rec":
+                    st.session_state['rec_msg'] = msg
+                    st.session_state['rec_editmode_off'] = True   # 토글은 다음 실행에서, 만들어지기 전에 끔
+                else:
+                    st.session_state['toast'] = msg
+                    st.session_state[f"{ns}_edit_off"] = True
                 st.rerun()
             except PermissionError:
                 st.error("저장하지 못했어요. 엑셀을 닫고 다시 눌러 주세요.")
             except ValueError as e:
                 st.error(str(e))
-        if b.button("되돌리기", key="rec_editor_reset"):
-            for key in [x for x in st.session_state if str(x).startswith('rec_editor_')]:
+        if b.button("되돌리기", key=f"{ns}_editor_reset"):
+            for key in [x for x in st.session_state if str(x).startswith(f'{ns}_editor_')]:
                 del st.session_state[key]
             st.rerun()
 
