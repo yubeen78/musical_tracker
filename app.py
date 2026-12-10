@@ -239,8 +239,56 @@ def won(v):
     return '' if v is None or pd.isna(v) else f"₩{int(v):,}"
 
 
-def split_cast(cast_str):
+CAST_TAG_RE = re.compile(r'^(.*?)\s*[(（]\s*([^()（）]+?)\s*[)）]\s*$')
+
+
+def cast_tokens(cast_str):
+    """출연 배우 칸을 쉼표로 나눈 그대로 (괄호 배역 표시 포함). 엑셀에 다시 쓸 때 씀"""
     return [a.strip() for a in str(cast_str or '').split(',') if a.strip()]
+
+
+def _untag(tok):
+    m = CAST_TAG_RE.match(tok)
+    return (m.group(1).strip(), m.group(2).strip()) if m and m.group(1).strip() else (tok, None)
+
+
+def split_cast(cast_str):
+    """배우 이름만. '김이후(싱클레어)' 처럼 괄호로 적은 배역은 떼어 냄"""
+    return list(dict.fromkeys(_untag(t)[0] for t in cast_tokens(cast_str)))
+
+
+def cast_tags(cast_str):
+    """괄호로 적은 이 회차 배역 {배우: 배역} — 캐릭터 프리 작품에서 순서로 헷갈릴 때만 적으면 됨"""
+    return {n: r for n, r in map(_untag, cast_tokens(cast_str)) if r}
+
+
+def assign_roles(cast, tags, casting):
+    """한 회차의 {배역: 배우}. casting = [(배역, [그 배역을 하는 배우…])], 한 배우가 여러 배역에 있어도 됨(캐릭터 프리)
+    ① 괄호로 적은 배역 → ② 남은 배역 중 한 곳에만 들어갈 수 있는 배우 → ③ 그래도 남으면 출연 배우 칸에 적은 순서대로"""
+    roles = [r for r, _ in casting]
+    pool = {r: set(a) for r, a in casting}
+    out = dict.fromkeys(roles)
+    left = list(cast)
+    for a, r in (tags or {}).items():
+        if r in out and out[r] is None and a in left:
+            out[r] = a
+            left.remove(a)
+    changed = True
+    while changed:
+        changed = False
+        for a in list(left):
+            cand = [r for r in roles if out[r] is None and a in pool[r]]
+            if len(cand) == 1:
+                out[cand[0]] = a
+                left.remove(a)
+                changed = True
+    for r in roles:
+        if out[r] is None:
+            a = next((x for x in left if x in pool[r]), None)
+            if a:
+                out[r] = a
+                left.remove(a)
+    return out
 
 
 def split_theater(theater_str):
@@ -305,7 +353,7 @@ def load_data(path, mtime):
         theater = get('극장')
         t_name, hall = split_theater(theater)
         (records if date else wish).append({
-            '날짜': date, '제목': get('뮤지컬 제목'), '배우': ", ".join(split_cast(get('출연 배우'))),
+            '날짜': date, '제목': get('뮤지컬 제목'), '배우': ", ".join(cast_tokens(get('출연 배우'))),
             '자리': get('관람 자리'), '극장': theater, '극장명': t_name, '관': hall,
             '할인': get('할인'), '가격': parse_price(raw.get('가격')), '이벤트': get('이벤트'),
             '메모': get('메모'), '미관람': get('관람') == MISSED, '마감': format_due(parse_due(get('입금 마감') or get('마감'))), '행': excel_row,
@@ -317,15 +365,17 @@ def load_data(path, mtime):
             '시간', '양도', '미정', '별점', '감상']
     wish = pd.DataFrame(wish, columns=cols)
     wish['배우목록'] = wish['배우'].map(split_cast)
+    wish['배역지정'] = wish['배우'].map(cast_tags)
     wish['가격'] = wish['가격'].astype('Int64')
     df = pd.DataFrame(records, columns=cols)
     if df.empty:
-        return df.assign(연도=[], 월=[], 배우목록=[]), skipped, wish
+        return df.assign(연도=[], 월=[], 배우목록=[], 배역지정=[]), skipped, wish
     df = df.sort_values('날짜', kind='stable').reset_index(drop=True)
     df['가격'] = df['가격'].astype('Int64')
     df['연도'] = df['날짜'].map(lambda d: d.year)
     df['월'] = df['날짜'].map(lambda d: d.month)
     df['배우목록'] = df['배우'].map(split_cast)
+    df['배역지정'] = df['배우'].map(cast_tags)
     df['양도'] = df['양도'].astype('Int64')
     df['별점'] = pd.to_numeric(df['별점'], errors='coerce')
     return df, skipped, wish
@@ -423,7 +473,7 @@ def load_season_sheet(path, mtime):
                     continue
                 start = parse_date(get('시즌 시작일')) if get('시즌 시작일') not in (None, '') else None
                 casting = parse_casting(get('캐스팅'))
-                roles = split_cast(str(get(SEASON_COLS[2]))) if get(SEASON_COLS[2]) else [r for r, _ in casting]
+                roles = cast_tokens(str(get(SEASON_COLS[2]))) if get(SEASON_COLS[2]) else [r for r, _ in casting]
                 out.append(dict(title=str(get('작품')).strip(), start=start, roles=roles,
                                 op=str(get('처리') or '').strip(), casting=casting))
         wb.close()
@@ -480,10 +530,10 @@ def derived_casting(g, roles):
         if len(c) == width:
             for i, a in enumerate(c):
                 pos[a][i] += 1
-    home = {a: cnt.most_common(1)[0][0] for a, cnt in pos.items()}      # 배우마다 가장 많이 적힌 자리 하나
+    home = {a: cnt.most_common(1)[0][0] for a, cnt in pos.items()}      # 배우마다 가장 많이 적힌 자리
     out = []
-    for i in range(width):
-        actors = sorted((a for a, p in home.items() if p == i), key=lambda a: -pos[a][i])
+    for i in range(width):        # 가장 많이 적힌 자리 + 두 번 이상 적힌 다른 자리(캐릭터 프리). 한 번뿐이면 잘못 적은 걸로 봄
+        actors = sorted((a for a in home if home[a] == i or pos[a][i] >= 2), key=lambda a: -pos[a][i])
         name = roles[i] if i < len(roles) else f"{i + 1}번째"
         out.append((name, actors))
     return out
@@ -496,7 +546,7 @@ def order_issues(df):
     for (title, start), g in df.groupby(['제목', '시즌시작']):
         if season_info(title, start)[1]:
             continue
-        casts = [(r.행, r.날짜, list(r.배우목록)) for r in g.itertuples() if r.배우목록]
+        casts = [(r.행, r.날짜, list(r.배우목록)) for r in g.itertuples() if r.배우목록 and not r.배역지정]
         if len(casts) < 2:
             continue
         width = Counter(len(c) for _, _, c in casts).most_common(1)[0][0]
@@ -510,7 +560,7 @@ def order_issues(df):
                 continue
             for i, a in enumerate(c):
                 usual, n = pos[a].most_common(1)[0]
-                if usual != i and n > pos[a][i]:
+                if usual != i and n > pos[a][i] and pos[a][i] < 2:
                     out.append((row, d, title, a, i + 1, usual + 1))
     return sorted(out, key=lambda x: x[1], reverse=True)
 
@@ -735,7 +785,7 @@ def apply_table_edits(changes, path=EXCEL_PATH):
             elif name == '시간':
                 v = parse_time(v) or None
             elif name == '배우':
-                v = ", ".join(split_cast(v)) or None
+                v = ", ".join(cast_tokens(v)) or None
             elif name == '입금 마감':
                 v = format_due(parse_due(v)) or None
             else:
@@ -1802,22 +1852,22 @@ def revolving_board(df, title, nums, key):
         if not casting and width and width <= 6:
             casting = derived_casting(g, roles)              # 등록한 캐스팅이 없으면 적은 순서로
         if casting:
-            seen_sets = [set(c) for c in seen['배우목록'] if c]
-            nx_set = set(nxt.배우목록) if nxt else set()
+            seen_as = [assign_roles(r.배우목록, r.배역지정, casting) for r in seen.itertuples() if r.배우목록]
+            nx_as = assign_roles(nxt.배우목록, nxt.배역지정, casting) if nxt else {}
             rows = []
             for role, actors in casting:
-                cnt = {a: sum(a in c for c in seen_sets) for a in actors}
+                cnt = {a: sum(x.get(role) == a for x in seen_as) for a in actors}
                 names = sorted(actors, key=lambda a: -cnt[a])
                 label = f"<span class='rv-role'>{html.escape(role)}</span>" if named else ""
                 rows.append(f"<div class='rv-row'>{label}" + "".join(
-                    f"<span class='rv-pl{' nx' if a in nx_set else ''}{' zero' if not cnt[a] else ''}'>"
+                    f"<span class='rv-pl{' nx' if nx_as.get(role) == a else ''}{' zero' if not cnt[a] else ''}'>"
                     f"{html.escape(a)}<i>{cnt[a]}</i></span>" for a in names) + "</div>")
             total = 1
             for _, actors in casting:
                 total *= max(1, len(actors))
             combos = set()
-            for c in seen_sets:
-                combo = tuple(next((a for a in actors if a in c), None) for _, actors in casting)
+            for x in seen_as:
+                combo = tuple(x.get(role) for role, _ in casting)
                 if all(combo):
                     combos.add(combo)
             legend = "<span><b>테두리</b>는 다음 공연 캐스팅</span>" if nxt else ""
@@ -3010,8 +3060,7 @@ def role_assignments(df, seen, starts):
     for r in seen.itertuples():
         if r.시즌시작 not in castings or not r.배우목록:
             continue
-        cast = set(r.배우목록)
-        assigns.append({role: next((a for a in actors if a in cast), None) for role, actors in castings[r.시즌시작]})
+        assigns.append(assign_roles(r.배우목록, r.배역지정, castings[r.시즌시작]))
     return assigns, order
 
 
@@ -3073,7 +3122,7 @@ def role_history(df, actor):
         k = (r.제목, r.시즌시작)
         if k not in memo:
             memo[k] = season_casting(df, *k)
-        role = next((role for role, actors in memo[k] if actor in actors), None)
+        role = next((ro for ro, a in assign_roles(r.배우목록, r.배역지정, memo[k]).items() if a == actor), None)
         if role:
             rows[(r.제목, r.시즌, role)] += 1
     return [dict(작품=t, 시즌=s, 배역=role, 횟수=n) for (t, s, role), n in rows.most_common()]
@@ -3575,7 +3624,7 @@ def actor_rating_section(past, df, actor):
             k = (r.제목, r.시즌시작)
             if k not in memo:
                 memo[k] = season_casting(df, *k)
-            role = next((role for role, actors in memo[k] if actor in actors), None)
+            role = next((ro for ro, a in assign_roles(r.배우목록, r.배역지정, memo[k]).items() if a == actor), None)
             if role:
                 acc[(r.제목, role)].append(float(r.별점))
         if acc:
@@ -3925,8 +3974,9 @@ def record_form(df, rec=None):
     if by_role:
         picked, used = [], set()
         cols = st.columns(min(len(casting), 4))
+        now_as = assign_roles(current, dict(rec['배역지정']) if editing else {}, casting)
         for i, (role, actors) in enumerate(casting):
-            now = next((a for a in current if a in actors), None)
+            now = now_as.get(role)
             opts = list(dict.fromkeys(([now] if now else []) + actors))
             kw = dict(index=opts.index(now) if now else None, key=f"{k}_role{i}_{title}", placeholder="고르기")
             box = cols[i % len(cols)]
@@ -3944,7 +3994,13 @@ def record_form(df, rec=None):
         picked = st.multiselect("출연 배우 (이 작품에서 본 적 있는 배우)", options, default=current,
                                 key=f"{k}_cast_{title}", placeholder="고른 순서대로 저장돼요")
         extra = st.text_input("다른 배우 추가 (쉼표로 구분)", key=f"{k}_extra_{title}")
-    cast = list(dict.fromkeys(picked + split_cast(extra)))
+    cast, _names = [], set()                    # 같은 배우는 앞의 것만. '이름(배역)'처럼 적은 표시는 살림
+    for t in picked + cast_tokens(extra):
+        if _untag(t)[0] not in _names:
+            _names.add(_untag(t)[0])
+            cast.append(t)
+    if editing and [_untag(t)[0] for t in cast] == list(rec['배우목록']) and rec['배역지정'] and not cast_tags(', '.join(cast)):
+        cast = rec['배우']                     # 이름도 순서도 그대로면 '김이후(싱클레어)' 같은 표시를 살려 둠
 
     d1, d2, d3 = st.columns(3) if missed else (*st.columns(2), None)
     discount = d1.text_input("할인 / 권종", rec['할인'] if editing else '', key=k + "_disc",
